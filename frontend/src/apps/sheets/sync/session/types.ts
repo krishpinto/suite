@@ -1,5 +1,3 @@
-import type { CollabSession } from '@/platform/collab'
-
 import type { Axis, Run } from '../ids'
 import type {
   DateOrderStep,
@@ -70,6 +68,7 @@ export type Edit =
   | { op: 'name'; name: string; to?: string; formula: string | null }
   | Put
   | Omit<DateOrderStep, 'before'>
+  | { op: 'moveCells'; from: CellArea; to: CellPlace }
   | { op: 'load'; rev: number }
 
 export type NoticeKind =
@@ -89,17 +88,18 @@ export type NoticeKind =
   | 'too-old'
   | 'refused'
   | 'needs-internet'
-  | 'wait'
   | 'read-only'
 
 export interface Notice {
   kind: NoticeKind
-  text: string
+  action: string
   cells: CellPlace[]
 }
 
 export type EditResult =
-  { state: 'shown' } | { state: 'pending' } | { state: 'refused'; notice: Notice }
+  | { state: 'shown' | 'pending'; memo?: unknown }
+  | { state: 'nothing' }
+  | { state: 'refused'; notice: Notice }
 
 export type Trouble =
   | 'offline'
@@ -123,7 +123,7 @@ export interface SessionStatus {
   isKeptOnDevice: boolean
   canUndo: boolean
   canRedo: boolean
-  trouble: { kind: Trouble; text: string; canReload: boolean } | null
+  trouble: Trouble | null
 }
 
 export interface SheetUpdate {
@@ -149,22 +149,94 @@ export interface KeptEdits {
   objects: HeldObject[]
 }
 
+export interface CopiedCells {
+  area: CellArea
+  texts: string[][]
+  isCut: boolean
+}
+
 export interface SheetSession {
   readonly workbook: SharedWorkbook
   readonly status: SessionStatus
   listen(events: SessionEvents): () => void
   newIds(count: number): Run
-  edit(edits: Edit | readonly Edit[]): EditResult
+  edit(edits: Edit | readonly Edit[], memo?: unknown): EditResult
+  begin(): void
+  finish(memo?: unknown): EditResult
+  cancel(): void
   undo(): EditResult
   redo(): EditResult
-  copy(area: CellArea, cut?: boolean): void
-  paste(at: CellPlace, also?: readonly Edit[]): EditResult
+  copy(area: CellArea, isCut?: boolean): void
+  copied(): CopiedCells | null
+  heard(event: LiveEvent): void
+  accessChanged(): Promise<void>
   sendNow(): void
   kept(): Promise<KeptEdits[]>
   discardKept(id: string): Promise<void>
   close(): Promise<void>
 }
 
+export interface SyncRequest {
+  address: 'open' | 'pull' | 'push' | 'session' | 'copy'
+  after?: number
+  rev?: number
+  file?: number
+  body?: Uint8Array<ArrayBuffer>
+  keepalive?: boolean
+}
+
+export interface SyncAnswer {
+  status: number
+  bytes: Uint8Array
+}
+
+export interface RoomKeys {
+  epoch: number
+  keys: string[]
+  epoch_seconds: number
+  server_time: number
+}
+
+export type LiveEvent =
+  | { kind: 'changes' | 'access'; message: unknown }
+  | { kind: 'online' | 'offline' | 'joined' | 'visible' }
+
+export interface SessionHost {
+  node: string
+  user: string
+  isOnline: boolean
+  request(request: SyncRequest): Promise<SyncAnswer>
+  joinRooms(rooms: RoomKeys): void
+}
+
 export type OpenedSheet = { state: 'open'; session: SheetSession } | { state: 'old' }
 
-export type OpenSheet = (document: CollabSession) => Promise<OpenedSheet>
+export type OpenSheet = (host: SessionHost) => Promise<OpenedSheet>
+
+export interface PeerSelection {
+  sheet: string
+  row: string
+  col: string
+  lastRow: string
+  lastCol: string
+}
+
+export interface SheetPeer {
+  pid: number
+  user: string
+  arrival: number | null
+  idleSince: number | null
+  selection: PeerSelection | null
+}
+
+export interface SheetPresence {
+  readonly peers: readonly SheetPeer[]
+  readonly ownPid: number
+  readonly ownArrival: number | null
+  select(selection: PeerSelection | null): void
+  onChange(listener: () => void): () => void
+  close(): void
+}
+
+export type NoticeText = (notice: Notice) => string
+export type TroubleText = (trouble: Trouble, status: SessionStatus) => string
