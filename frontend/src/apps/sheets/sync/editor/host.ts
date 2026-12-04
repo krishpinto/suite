@@ -17,6 +17,7 @@ import type { SharedWorkbook } from '../workbook'
 import type { FromWorker, PageEdit, Shown, TabShown, ToWorker } from './messages'
 import { readsOf } from './reads'
 import { changesSince, openVersion } from './storedVersion'
+import { UsedCells } from './usedCells'
 
 type Post = (message: FromWorker, transfer?: Transferable[]) => void
 type TabStep = Edit & { op: 'tab' }
@@ -33,6 +34,7 @@ export class SyncHost {
   private readonly answers = new Map<number, (answer: SyncAnswer) => void>()
   private readonly failures = new Map<number, (error: Error) => void>()
   private readonly tabIds = new Map<string, string>()
+  private readonly used = new UsedCells()
   private readonly pivots = new Map<string, string[][]>()
   private session: SheetSession | null = null
   private waitingTabs: TabStep[] = []
@@ -98,8 +100,14 @@ export class SyncHost {
         this.version++
         this.post({ kind: 'recalculated' })
       },
-      reopened: () => this.show(this.everything(session)),
-      noticed: (notice) => this.post({ kind: 'notice', notice }),
+      reopened: () => {
+        this.used.forget()
+        this.show(this.everything(session))
+      },
+      noticed: (notice) => {
+        this.used.forget()
+        this.post({ kind: 'notice', notice })
+      },
       statusChanged: (status) => {
         if (!status.unsent && this.waitingTabs.length) {
           this.waitingTabs = []
@@ -180,7 +188,6 @@ export class SyncHost {
   }
 
   private done(n: number, result: EditResult): void {
-    this.version++
     this.post({ kind: 'done', n, result })
   }
 
@@ -286,7 +293,8 @@ export class SyncHost {
     if (!this.session) throw new Error('The spreadsheet is not open')
     const { workbook } = this.session
     const { version } = this
-    return { workbook, version, lists: this.lists(this.session), pivotCells: this.pivotCells }
+    const { used, pivotCells } = this
+    return { workbook, version, used, pivotCells, lists: this.lists(this.session) }
   }
 
   private readonly pivotCells = (tabId: string): [row: number, col: number][] => {
@@ -314,6 +322,7 @@ export class SyncHost {
 
   private updated(session: SheetSession, update: SheetUpdate): void {
     this.version++
+    this.used.follow(session.workbook, update.steps)
     const tabSteps = update.steps.filter((step) => step.op === 'tab')
     if (update.from === 'self')
       this.waitingTabs = this.waitingTabs.filter(

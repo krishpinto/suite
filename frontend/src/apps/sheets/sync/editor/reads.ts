@@ -2,47 +2,58 @@ import { isDateFormat } from '../../core/date-diff'
 import { createWorkbook, numberFromShown, type FoundCell, type Workbook } from '../../core/workbook'
 import { exactInput } from '../../engine/typed-formats'
 import { displayNumber } from '../../utils/format-number'
-import type { Run } from '../ids'
 import type { Lists, Tab } from '../lists'
 import type { SharedWorkbook } from '../workbook'
+import type { Place, UsedCells } from './usedCells'
+
+type CellNow = NonNullable<ReturnType<SharedWorkbook['cellAt']>>
 
 export interface ReadSource {
   workbook: SharedWorkbook
   lists: Lists
   version: number
-  pivotCells(tab: string): Iterable<[row: number, col: number]>
+  used: UsedCells
+  pivotCells(tab: string): Iterable<Place>
 }
 
-type Place = [row: number, col: number]
-
-const inOrder = (a: Place, b: Place) => a[0] - b[0] || a[1] - b[1]
-
 export function readsOf(source: () => ReadSource): Workbook {
-  const tabOf = (name: string): Tab | undefined => {
-    const id = source().lists.named(name)?.id
-    return id === undefined ? undefined : source().workbook.lists.tab(id)
+  let lastTab: { name: string; version: number; tab: Tab | undefined } | null = null
+  let lastCell: { key: string; cell: CellNow | null } | null = null
+
+  function tabOf(name: string): Tab | undefined {
+    const { version, lists, workbook } = source()
+    if (lastTab?.name !== name || lastTab.version !== version) {
+      const id = lists.named(name)?.id
+      lastTab = { name, version, tab: id === undefined ? undefined : workbook.lists.tab(id) }
+    }
+    return lastTab.tab
   }
-  const cellAt = (name: string, row: number, col: number) => {
+
+  function cellIn(tab: Tab, row: number, col: number): CellNow | null {
+    const { workbook, version } = source()
+    const key = `${tab.id}|${row}|${col}|${version}`
+    if (lastCell?.key !== key) lastCell = { key, cell: workbook.cellAt(tab.id, row, col) }
+    return lastCell.cell
+  }
+
+  function cellAt(name: string, row: number, col: number): CellNow | null {
     const tab = tabOf(name)
-    return tab ? source().workbook.cellAt(tab.id, row - 1, col - 1) : null
+    return tab ? cellIn(tab, row - 1, col - 1) : null
   }
 
   function inputAt(tab: Tab, row: number, col: number): string {
-    const { workbook } = source()
-    const content = workbook.cellAt(tab.id, row, col)?.content ?? ''
-    if (!content || content.length < 15) return content
+    const content = cellIn(tab, row, col)?.content ?? ''
+    if (content.length < 15) return content
     const [r, c] = [tab.rows.at(row), tab.cols.at(col)]
-    return exactInput(content, r && c ? (workbook.cellText(tab.id, r, c) ?? undefined) : undefined)
+    const text = r && c ? source().workbook.cellText(tab.id, r, c) : null
+    return exactInput(content, text ?? undefined)
   }
 
-  function filled(tab: Tab, cols?: Run[]): Place[] {
-    const { workbook, pivotCells } = source()
-    const within = cols && { axis: 'col' as const, ids: cols }
-    const places: Place[] = []
-    for (const [r, c] of workbook.filled(tab.id, within))
-      places.push([tab.rows.pos(r), tab.cols.pos(c)])
-    for (const place of pivotCells(tab.id)) places.push(place)
-    return places
+  function filled(tab: Tab): readonly Place[] {
+    const { workbook, used, pivotCells } = source()
+    const typed = used.in(workbook, tab)
+    const shown = [...pivotCells(tab.id)]
+    return shown.length ? [...typed, ...shown].sort((a, b) => a[0] - b[0] || a[1] - b[1]) : typed
   }
 
   function eachFilled(
@@ -52,7 +63,9 @@ export function readsOf(source: () => ReadSource): Workbook {
   ): void {
     const tab = tabOf(name)
     if (!tab) return
-    for (const [row, col] of filled(tab, tab.cols.between(c1 - 1, c2 - 1))) {
+    const { workbook, used, pivotCells } = source()
+    const typed = used.inColumns(workbook, tab, tab.cols.between(c1 - 1, c2 - 1))
+    for (const [row, col] of [...typed, ...pivotCells(tab.id)]) {
       if (row < r1 - 1 || row > r2 - 1 || col < c1 - 1 || col > c2 - 1) continue
       const cell = source().workbook.cellAt(tab.id, row, col)
       if (cell) visit(cell)
@@ -62,7 +75,7 @@ export function readsOf(source: () => ReadSource): Workbook {
   function found(name: string, isWanted: (input: string) => boolean, limit: number): FoundCell[] {
     const tab = tabOf(name)
     const out: FoundCell[] = []
-    for (const [row, col] of tab ? filled(tab).sort(inOrder) : []) {
+    for (const [row, col] of tab ? filled(tab) : []) {
       const input = tab ? inputAt(tab, row, col) : ''
       if (isWanted(input)) out.push({ row: row + 1, col: col + 1, input })
       if (out.length >= limit) break
@@ -112,7 +125,7 @@ export function readsOf(source: () => ReadSource): Workbook {
     usedCells(name) {
       const tab = tabOf(name)
       const out: number[] = []
-      for (const [row, col] of tab ? filled(tab).sort(inOrder) : []) out.push(row + 1, col + 1)
+      for (const [row, col] of tab ? filled(tab) : []) out.push(row + 1, col + 1)
       return out
     },
     rangeStats(name, ...box) {
