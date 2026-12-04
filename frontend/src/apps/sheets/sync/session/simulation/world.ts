@@ -119,7 +119,6 @@ class Person {
     const host: SessionHost = {
       node: 'sheet',
       user: this.name,
-      isOnline: this.isOnline,
       request: (request) => this.request(request, () => this.life === life),
       joinRooms: () => {},
     }
@@ -398,7 +397,7 @@ export class World {
     this.isWarmingUp = false
     let last = 0
     for (const person of people) {
-      const { acts, offline, reload } = person.script
+      const { acts, offline, reloads } = person.script
       for (const one of acts) {
         clock.at(one.at, () => person.act(one))
         last = Math.max(last, one.at)
@@ -408,8 +407,8 @@ export class World {
         clock.at(to, () => person.goOnline())
         last = Math.max(last, to)
       }
-      if (reload !== null) clock.at(reload, () => person.reload())
-      last = Math.max(last, reload ?? 0)
+      for (const at of reloads) clock.at(at, () => person.reload())
+      last = Math.max(last, ...reloads)
     }
     for (const { at, work } of this.extras) {
       clock.at(at, () => work(this))

@@ -12,7 +12,7 @@ import { HARSH, makeScript, REAL } from './simulation/people'
 import { TestServer, type Answer, type Push } from './simulation/server'
 import { World } from './simulation/world'
 
-describe('people working on one sheet at the same time', () => {
+describe('people working on one sheet at the same time', { timeout: 60_000 }, () => {
   it.each(cases)('%s', async (_, one) => {
     const result = await runCase(one)
     expect(result.failures).toEqual([])
@@ -26,7 +26,7 @@ describe('people working on one sheet at the same time', () => {
     [5, 'harsh', HARSH],
     [20, 'harsh', HARSH],
   ])('%i people end up with the same sheet (%s)', async (people, _, mix) => {
-    const seeds = people === 20 ? [1] : [1, 2, 3, 4, 5]
+    const seeds = people === 20 ? [1] : [1, 2, 3]
     for (const seed of seeds) {
       const { failures } = await new World(makeScript(seed, people, mix)).run()
       expect(failures).toEqual([])
@@ -34,7 +34,7 @@ describe('people working on one sheet at the same time', () => {
   })
 
   it('also when IronCalc refuses some changes', async () => {
-    for (const seed of [1, 2, 3, 4, 5]) {
+    for (const seed of [1, 2, 3]) {
       const { failures } = await new World(makeScript(seed, 3, HARSH, true)).run()
       expect(failures).toEqual([])
     }

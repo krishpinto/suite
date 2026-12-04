@@ -1,7 +1,8 @@
 import type { SavedCopy } from '../../copy'
 import type { CopyPlace, Device, DeviceCopy, Leftover, ListsAt } from '../device'
 import type { SavedChange } from '../forms'
-import type { LandedText, Sender, StoredUnsent, Unsent } from '../replica'
+import type { LandedText } from '../landed'
+import type { Sender, StoredUnsent, Unsent } from '../replica'
 import type { KeptEdits } from '../types'
 
 interface Stored {

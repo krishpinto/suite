@@ -204,7 +204,6 @@ export type LiveEvent =
 export interface SessionHost {
   node: string
   user: string
-  isOnline: boolean
   request(request: SyncRequest): Promise<SyncAnswer>
   joinRooms(rooms: RoomKeys): void
 }

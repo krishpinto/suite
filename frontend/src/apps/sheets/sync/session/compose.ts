@@ -36,7 +36,7 @@ interface Composing {
   gone: CellPlace[]
 }
 
-export interface Sheet {
+export interface ComposeSource {
   workbook: SharedWorkbook
   touchedAt: ReadonlyMap<string, number>
 }
@@ -57,7 +57,11 @@ export function shownSteps(form: FormStep[], asIds: boolean, lists: Lists): Step
   })
 }
 
-export function composeSteps(form: FormStep[], asIds: boolean, sheet: Sheet): Composed | Drop {
+export function composeSteps(
+  form: FormStep[],
+  asIds: boolean,
+  sheet: ComposeSource,
+): Composed | Drop {
   const at: Composing = { form, asIds, lists: sheet.workbook.lists, gone: [] }
   const steps: Step[] = []
   for (const held of form) {
@@ -71,7 +75,7 @@ export function composeSteps(form: FormStep[], asIds: boolean, sheet: Sheet): Co
   return steps.length ? { steps, gone: at.gone } : NOTHING
 }
 
-function stepsOf(held: FormStep, at: Composing, sheet: Sheet): Step[] | Drop {
+function stepsOf(held: FormStep, at: Composing, sheet: ComposeSource): Step[] | Drop {
   const { lists } = at
   const { workbook } = sheet
   const tab = 'sheet' in held && held.sheet !== null ? lists.tab(held.sheet) : null
@@ -317,9 +321,8 @@ function sortedSteps(held: SortForm, workbook: SharedWorkbook): Step[] | Drop {
   const [top, bottom] = span(rowsAt)
   const [left, right] = span(colsAt)
   if (bottom <= top || right < left) return NOTHING
-  for (const [, type, { range }] of workbook.objects(sheet)) {
-    const box = type === 'merge' && range ? workbook.range(sheet, range) : null
-    if (!box || box[0] === box[2]) continue
+  for (const box of workbook.merges(sheet)) {
+    if (box[0] === box[2]) continue
     if (box[0] <= bottom && box[2] >= top && box[1] <= right && box[3] >= left)
       return { drop: 'sort-merged' }
   }

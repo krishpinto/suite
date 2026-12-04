@@ -1,7 +1,6 @@
 import type { SavedCopy } from '../copy'
 import type { Run } from '../ids'
 import { fromIds } from '../refs'
-import type { Step } from '../steps'
 import type { SharedWorkbook } from '../workbook'
 import {
   gzip,
@@ -26,7 +25,7 @@ import {
   pullAfter,
   readOpening,
   readReply,
-  reasonOf,
+  refusalOf,
   SyncRefusal,
   type Opening,
   type Reply,
@@ -73,25 +72,16 @@ const GZIP_CHARS = 64 * 1024
 const KEEPALIVE_BYTES = 60_000
 const ROOM_REFRESH_SHARE = 0.8
 const MS_PER_S = 1000
+const HTTP_LOCKED = 423
 
-const RECOVERABLE = new Set<Trouble>(['offline', 'signed-out', 'locked'])
-const LAYOUT_EDITS = new Set<Edit['op']>([
-  'insert',
-  'delete',
-  'move',
-  'tab',
-  'sort',
-  'load',
-  'name',
-])
+const RECOVERABLE = new Set<Trouble>(['signed-out', 'locked'])
 const KEPT: Partial<Record<NoticeKind, KeptEdits['reason']>> = {
   'too-old': 'too-old',
   refused: 'refused',
   'too-large': 'refused',
 }
 
-const changesValues = (steps: readonly Step[]) =>
-  steps.some(({ op }) => op !== 'format' && op !== 'size' && op !== 'put')
+const spreadRetry = () => RETRY_MS + Math.random() * RETRY_SPREAD_MS
 
 function filledCells({ chunks }: SavedCopy): number {
   let count = 0
@@ -143,10 +133,14 @@ export async function openSession(
   }
   if (opening === 'old') return { state: 'old' }
   if (opening.canWrite && !isOffline) {
-    const browser = await browserNumber(host, own)
-    if (typeof browser === 'number') own.browser = browser
-    else if (troubleOf(browser, 'lost-edit') === 'lost-edit') opening.canWrite = false
-    else throw new SyncRefusal(browser.status, reasonOf(browser))
+    try {
+      own.browser = await browserNumber(host, own)
+    } catch (error) {
+      if (!(error instanceof SyncRefusal)) throw error
+      const trouble = troubleOf(error, 'lost-edit')
+      if (trouble && trouble !== 'lost-edit') throw error
+      if (trouble) opening.canWrite = false
+    }
   }
   if (!isOffline) await loadCopies(host, opening.changes, copies)
   const session = new Session({ host, device, own, opening, copies, isOffline })
@@ -173,14 +167,14 @@ export class Session implements SheetSession {
   private isReachable: boolean
   private isOpenedOffline: boolean
   private isJoined = false
+  private hasLeftovers = false
   private heardHead = 0
   private missed = 0
-  private isKept: boolean
+  private readonly unkept = new Set<string>()
   private mustPull = false
   private isOneByOne = false
   private isActing = false
-  private isStale = false
-  private retryAt = 0
+  private isWaiting = false
   private recalculatedAt = 0
   private textsRev = -1
   private pushing: Promise<void> | null = null
@@ -194,7 +188,6 @@ export class Session implements SheetSession {
     this.device = device
     this.own = own
     this.copies = copies
-    this.isKept = device !== null
     this.isReachable = !isOffline
     this.isOpenedOffline = isOffline
     this.place = placeOf(opening)
@@ -237,6 +230,7 @@ export class Session implements SheetSession {
     await this.takeLeftovers()
     this.device?.onOtherTab(() => void this.takeLeftovers(), this.closing.signal)
     this.poll()
+    if (this.own.browser === null && this.isReachable) this.pull()
     this.afterChange()
   }
 
@@ -280,7 +274,7 @@ export class Session implements SheetSession {
 
   edit(edits: Edit | readonly Edit[], memo?: unknown): EditResult {
     const list: readonly Edit[] = 'op' in edits ? [edits] : edits
-    const refused = this.refusal(list.some(({ op }) => LAYOUT_EDITS.has(op)))
+    const refused = this.refusal(list.some(waitsForServer))
     return refused ?? this.act(() => this.replica.edit(list, memo))
   }
 
@@ -320,7 +314,7 @@ export class Session implements SheetSession {
     this.isActing = true
     const made = work()
     this.isActing = false
-    if (this.isStale) this.recalculate()
+    if (this.replica.isStale) this.recalculate()
     this.afterChange()
     if (made.state === 'nothing') return made
     const { memo } = made.unsent
@@ -382,22 +376,20 @@ export class Session implements SheetSession {
   }
 
   private updated(update: SheetUpdate): void {
-    if (changesValues(update.steps)) this.isStale = true
-    if (this.isActing && this.isStale) this.recalculate()
+    if (this.isActing && this.replica.isStale) this.recalculate()
     this.each((events) => events.updated?.(update))
   }
 
   private recalculate(): void {
-    this.isStale = false
     this.replica.evaluate()
     this.recalculatedAt = Date.now()
   }
 
   private recalculateSoon(): void {
-    if (!this.isStale) return
+    if (!this.replica.isStale) return
     const wait = this.status.isBehind ? this.recalculatedAt + RECALCULATE_MS - Date.now() : 0
     this.later('recalculate', Math.max(0, wait), () => {
-      if (!this.isStale) return
+      if (!this.replica.isStale) return
       this.recalculate()
       this.each((events) => events.recalculated?.())
     })
@@ -417,14 +409,24 @@ export class Session implements SheetSession {
     this.timers.delete(name)
   }
 
+  private get isKept(): boolean {
+    return this.device !== null && !this.unkept.size
+  }
+
   private onDevice(work: (device: Device) => Promise<void>): void {
-    if (!this.device) return
+    if (this.device) work(this.device).catch(() => {})
+  }
+
+  private keepUnsent(unsent: Unsent, at: ListsAt): void {
+    const { device } = this
+    const action = actionOf(unsent)
+    this.stored.set(action, unsent)
     const settled = (isKept: boolean) => {
-      if (this.isKept === isKept) return
-      this.isKept = isKept
+      if (isKept) this.unkept.delete(action)
+      else if (this.stored.delete(action)) this.unkept.add(action)
       this.tellStatus()
     }
-    work(this.device).then(
+    device?.keepUnsent(unsent.from, this.place.lineage, unsent, at).then(
       () => settled(true),
       () => settled(false),
     )
@@ -440,27 +442,23 @@ export class Session implements SheetSession {
     const now = new Map(replica.finished.map((unsent) => [actionOf(unsent), unsent]))
     let held: ListsAt | null = null
     const at = () => (held ??= { rev: replica.rev, lists: replica.lists })
-    for (const [action, unsent] of now) {
-      if (this.stored.has(action)) continue
-      this.stored.set(action, unsent)
-      this.onDevice((device) => device.keepUnsent(unsent.from, lineage, unsent, at()))
-    }
+    for (const [action, unsent] of now) if (!this.stored.has(action)) this.keepUnsent(unsent, at())
+    for (const action of this.unkept) if (!now.has(action)) this.unkept.delete(action)
     for (const [action, { from, seq }] of this.stored) {
       if (now.has(action)) continue
       this.stored.delete(action)
       this.onDevice((device) => device.dropUnsent(from, seq))
     }
-    const { landedTexts } = replica
-    const last = landedTexts.at(-1)?.rev ?? this.textsRev
+    const last = replica.landed.lastRev ?? this.textsRev
     if (last === this.textsRev) return
     this.textsRev = last
-    this.onDevice((device) => device.keepTexts(this.own, lineage, at(), landedTexts))
+    this.onDevice((device) => device.keepTexts(this.own, lineage, at(), replica.landed.toJSON()))
   }
 
   private canSend(): boolean {
     if (this.trouble !== null || this.pushing || this.reopening || this.own.browser === null)
       return false
-    return this.isReachable && !this.mustPull && Date.now() >= this.retryAt
+    return this.isReachable && !this.mustPull && !this.isWaiting
   }
 
   private send(keepalive = false): void {
@@ -510,7 +508,7 @@ export class Session implements SheetSession {
       if (!sent || !unsent) continue
       if (typeof rev === 'number' && from.browser !== null)
         landed.push({ rev, session: from.browser, seq: sent.seq, change: sent.change })
-      else if (saved) this.replica.saved(from, sent.seq)
+      else if (saved) this.replica.forget(from, sent.seq)
       else this.replica.refused(from, sent.seq, refusalKind(String(refused), unsent))
     }
     this.head = Math.max(this.head, head)
@@ -527,7 +525,7 @@ export class Session implements SheetSession {
   }
 
   private refusedWhole(reply: Reply, from: Sender, changes: PushedChange[]): void {
-    const trouble = troubleOf(reply, 'lost-edit')
+    const trouble = troubleOf(refusalOf(reply), 'lost-edit')
     if (trouble) {
       this.setTrouble(trouble)
       return
@@ -543,9 +541,10 @@ export class Session implements SheetSession {
   }
 
   private retryIn(ms: number): void {
-    this.retryAt = Date.now() + ms
+    this.isWaiting = true
     this.stopTimer('retry')
     this.later('retry', ms, () => {
+      this.isWaiting = false
       if (this.mustPull) this.pull()
       else this.afterChange()
     })
@@ -563,7 +562,7 @@ export class Session implements SheetSession {
     this.place = { ...this.place, canWrite: false }
     const unsent = this.replica.finished
     this.setAside(unsent, 'lost-edit')
-    for (const { from, seq } of unsent) this.replica.saved(from, seq)
+    for (const { from, seq } of unsent) this.replica.forget(from, seq)
     this.storeUnsent()
   }
 
@@ -575,7 +574,7 @@ export class Session implements SheetSession {
   private unreachable(): void {
     this.isReachable = false
     this.mustPull = true
-    this.retryIn(RETRY_MS + Math.random() * RETRY_SPREAD_MS)
+    this.retryIn(spreadRetry())
     this.tellStatus()
   }
 
@@ -598,9 +597,13 @@ export class Session implements SheetSession {
       this.unreachable()
       return
     }
-    const { status, reason } = error
-    const trouble = troubleOf({ status, body: { collab: reason } }, 'lost-read')
-    if (trouble) this.setTrouble(trouble)
+    const trouble = troubleOf(error, 'lost-read')
+    if (trouble) {
+      this.setTrouble(trouble)
+      return
+    }
+    this.mustPull = true
+    this.retryIn(error.status === HTTP_LOCKED ? RETRY_MS : spreadRetry())
   }
 
   private async pullChanges(): Promise<void> {
@@ -624,22 +627,27 @@ export class Session implements SheetSession {
       await this.pullChanges()
       return
     }
-    if (this.own.browser === null && this.place.canWrite) await this.getNumber()
+    await this.getNumbers()
+    if (this.hasLeftovers || this.isOpenedOffline) await this.takeLeftovers()
     this.mustPull = false
     this.isOpenedOffline = false
     this.replica.needRev = Math.max(this.replica.needRev, head)
   }
 
-  private async getNumber(): Promise<void> {
-    const browser = await browserNumber(this.host, this.own)
-    if (typeof browser !== 'number') {
-      const trouble = troubleOf(browser, 'lost-edit')
-      if (trouble) this.setTrouble(trouble)
-      return
+  private async getNumbers(): Promise<void> {
+    if (!this.place.canWrite) return
+    const senders = new Set([this.own, ...this.replica.unsent.map(({ from }) => from)])
+    for (const sender of senders) {
+      if (sender.browser !== null) continue
+      try {
+        sender.browser = await browserNumber(this.host, sender)
+      } catch (error) {
+        if (!(error instanceof SyncRefusal) || !error.isLost) throw error
+        this.setTrouble('lost-edit')
+        return
+      }
+      this.onDevice((device) => device.keepSender(sender, this.place.lineage))
     }
-    this.own.browser = browser
-    this.onDevice((device) => device.keepSender(this.own, this.place.lineage))
-    await this.takeLeftovers()
   }
 
   private poll(): void {
@@ -669,7 +677,7 @@ export class Session implements SheetSession {
       this.isReachable = false
       this.mustPull = true
     } else if (event.kind !== 'left') {
-      this.retryAt = 0
+      this.isWaiting = false
       this.pull()
     }
     this.tellStatus()
@@ -732,10 +740,11 @@ export class Session implements SheetSession {
 
   private reopen(isNewSender = false): void {
     if (this.isClosed) return
+    this.stopTimer('reopen')
     this.reopening ??= this.openAgain(isNewSender)
       .catch((error: unknown) => {
         this.pullFailed(error)
-        this.later('reopen', RETRY_MS, () => this.reopen(isNewSender))
+        if (!this.trouble) this.later('reopen', spreadRetry(), () => this.reopen(isNewSender))
       })
       .finally(() => {
         this.reopening = null
@@ -752,10 +761,8 @@ export class Session implements SheetSession {
     const since = await this.missedIn(opening)
     await loadCopies(this.host, [...opening.changes, ...(since ?? [])], this.copies)
     if (isNewSender) {
-      const own = { sid: randomHex(), browser: null }
-      const browser = await browserNumber(this.host, own)
-      if (typeof browser !== 'number') throw new SyncRefusal(browser.status, reasonOf(browser))
-      this.own = { ...own, browser }
+      const sid = randomHex()
+      this.own = { sid, browser: await browserNumber(this.host, { sid }) }
     }
     if (this.isClosed) return
     this.replaceReplica(opening, since)
@@ -763,6 +770,7 @@ export class Session implements SheetSession {
     this.join(opening.rooms)
     this.reached()
     this.mustPull = false
+    this.later('pull', 0, () => this.pull())
   }
 
   private async missedIn({ lineage, copy, changes, head }: Opening): Promise<SavedChange[] | null> {
@@ -773,6 +781,7 @@ export class Session implements SheetSession {
 
   private replaceReplica(opening: Opening, since: SavedChange[] | null): void {
     const old = this.replica
+    old.finish()
     const saved = old.save()
     this.place = placeOf(opening)
     this.head = opening.head
@@ -790,27 +799,31 @@ export class Session implements SheetSession {
   }
 
   private async takeLeftovers(): Promise<void> {
+    this.hasLeftovers = false
     if (!this.device || !this.place.canWrite) return
     const leftovers = await this.device.leftovers().catch(() => [])
     const others = leftovers
       .filter(({ from }) => !this.replica.knows(from) && !this.awaited.has(from.sid))
       .sort((a, b) => (a.from.browser ?? Infinity) - (b.from.browser ?? Infinity))
-    for (const leftover of others) {
-      const lock = await holdLock(this.lockName(leftover.from))
-      if (lock) await this.take(leftover, lock)
-      else void this.takeWhenLeft(leftover.from)
+    for (const { from } of others) {
+      this.awaited.add(from.sid)
+      const lock = await holdLock(this.lockName(from))
+      if (lock) await this.takeLocked(from, lock)
+      else void this.takeWhenLeft(from)
     }
   }
 
   private async takeWhenLeft(from: Sender): Promise<void> {
-    this.awaited.add(from.sid)
     const lock = await holdLock(this.lockName(from), this.closing.signal)
-    this.awaited.delete(from.sid)
-    if (!lock) return
+    if (lock) await this.takeLocked(from, lock)
+  }
+
+  private async takeLocked(from: Sender, lock: HeldLock): Promise<void> {
     const leftovers = (await this.device?.leftovers().catch(() => [])) ?? []
     const leftover = leftovers.find((one) => one.from.sid === from.sid)
-    if (leftover && !this.isClosed && !this.replica.knows(from)) await this.take(leftover, lock)
+    if (leftover && !this.isClosed) await this.take(leftover, lock)
     else lock.release()
+    this.awaited.delete(from.sid)
   }
 
   private async take(leftover: Leftover, lock: HeldLock): Promise<void> {
@@ -820,29 +833,35 @@ export class Session implements SheetSession {
       lock.release()
       return
     }
+    let since: SavedChange[] | null
     try {
       const isSame = lineage === this.place.lineage
-      if (from.browser === null && isSame && this.isReachable) {
-        const browser = await browserNumber(this.host, from)
-        if (typeof browser === 'number') from.browser = browser
-      }
-      const since = isSame ? await this.changesSince(work.rev) : null
-      if (since === 'later' || this.isClosed) {
-        lock.release()
+      const found = isSame ? await this.changesSince(work.rev) : null
+      if (found === 'later' || this.isClosed) {
+        this.takeLater(lock)
         return
       }
+      since = found
       this.locks.push(lock)
       for (const { unsent } of work.unsent) this.stored.set(actionOf(unsent), unsent)
       this.replica.adopt(work, since, from)
     } catch {
-      lock.release()
+      this.takeLater(lock)
       return
     }
     this.recalculate()
     this.storeUnsent()
+    this.onDevice((device) => device.keepChanges(this.place, since ?? []))
     this.onDevice((device) => device.release(from))
     this.each((events) => events.reopened?.())
+    if (this.isReachable) this.pull()
     this.afterChange()
+  }
+
+  private takeLater(lock: HeldLock): void {
+    lock.release()
+    this.hasLeftovers = true
+    this.later('pull', RETRY_MS, () => this.pull())
   }
 
   private async changesSince(rev: number): Promise<SavedChange[] | null | 'later'> {
@@ -862,7 +881,8 @@ export class Session implements SheetSession {
     const reply = await ask(this.host, { address: 'open' }).catch(() => null)
     if (!reply || this.isClosed) return
     const canWrite = reply.body.can_write === true
-    if (reply.status !== 200) this.setTrouble(troubleOf(reply, 'lost-read') ?? this.trouble)
+    if (reply.status !== 200)
+      this.setTrouble(troubleOf(refusalOf(reply), 'lost-read') ?? this.trouble)
     else if (!canWrite && this.place.canWrite) this.setTrouble('lost-edit')
     else if (canWrite) {
       this.place = { ...this.place, canWrite }
@@ -872,7 +892,7 @@ export class Session implements SheetSession {
   }
 
   sendNow(): void {
-    this.retryAt = 0
+    this.isWaiting = false
     this.send(true)
   }
 

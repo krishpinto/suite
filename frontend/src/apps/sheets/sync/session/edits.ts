@@ -15,8 +15,15 @@ function meantBy(text: string, sheet: string, lists: Lists): CellText {
 
 const cellKey = (sheet: string, r: string, c: string) => `${sheet}|${r}|${c}`
 
+function wellFormed<One extends Edit>(edit: One): One {
+  const clean = (_: string, value: unknown) =>
+    typeof value === 'string' ? value.toWellFormed() : value
+  return JSON.parse(JSON.stringify(edit), clean)
+}
+
 export function toForm(edits: readonly Edit[], workbook: SharedWorkbook): FormStep[] {
-  return edits.flatMap((edit): FormStep[] => {
+  return edits.flatMap((given): FormStep[] => {
+    const edit = given.op === 'set' ? given : wellFormed(given)
     const { lists } = workbook
     switch (edit.op) {
       case 'set':

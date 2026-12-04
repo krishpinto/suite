@@ -96,16 +96,26 @@ export type OldTabs = (rev: number) => readonly TabLines[]
 export const isWrite = (step: FormStep): step is WriteForm =>
   step.op === 'set' || step.op === 'paste'
 
-export const sheetOf = (step: FormStep): string | null => ('sheet' in step ? step.sheet : null)
-
-export function waitsForServer(step: FormStep): boolean {
-  if (step.op === 'unsort' || step.op === 'sort' || step.op === 'tab' || step.op === 'name')
-    return true
-  return !isWrite(step) && isLayout(step)
+export function sheetsOf(step: FormStep): (string | null)[] {
+  const sheet = 'sheet' in step ? step.sheet : null
+  return isWrite(step) && step.cut ? [sheet, step.cut.sheet] : [sheet]
 }
 
-export const changesLists = (step: Step): boolean =>
-  isLayout(step) || step.op === 'insert' || step.op === 'tab'
+const WAITING = new Set<string>([
+  'insert',
+  'delete',
+  'move',
+  'restore',
+  'sort',
+  'unsort',
+  'tab',
+  'name',
+  'load',
+])
+
+export const waitsForServer = ({ op }: { op: string }): boolean => WAITING.has(op)
+
+export const changesLists = (step: Step): boolean => isLayout(step) || step.op === 'tab'
 
 export function listsAfter(lists: Lists, step: Step, oldTabs: OldTabs): Lists {
   if (!changesLists(step)) return lists
@@ -125,13 +135,11 @@ export function liveRuns(line: Line, runs: readonly Run[]): Run[] {
 
 export function boxIn(lists: Lists, sheet: string, range: CellRange): Box | null {
   const tab = lists.tab(sheet)
-  const [top, left, bottom, right] = [
-    tab?.rows.pos(range[0]) ?? -1,
-    tab?.cols.pos(range[1]) ?? -1,
-    tab?.rows.pos(range[2]) ?? -1,
-    tab?.cols.pos(range[3]) ?? -1,
-  ]
-  return Math.min(top, left, bottom, right) < 0 ? null : [top, left, bottom, right]
+  if (!tab) return null
+  const rows = [tab.rows.pos(range[0]), tab.rows.pos(range[2])]
+  const cols = [tab.cols.pos(range[1]), tab.cols.pos(range[3])]
+  if (Math.min(...rows, ...cols) < 0) return null
+  return [Math.min(...rows), Math.min(...cols), Math.max(...rows), Math.max(...cols)]
 }
 
 export const isInside = ([top, left, bottom, right]: Box, row: number, col: number) =>

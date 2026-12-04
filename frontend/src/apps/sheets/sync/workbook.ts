@@ -202,6 +202,10 @@ export class SharedWorkbook {
     return this.parts.objects.plain(tab)
   }
 
+  merges(tab: string): Box[] {
+    return this.parts.objects.merges(tab).map(({ box }) => box)
+  }
+
   range(tab: string, range: NonNullable<ObjectValue['range']>): Box | null {
     return this.parts.objects.range(tab, range)
   }

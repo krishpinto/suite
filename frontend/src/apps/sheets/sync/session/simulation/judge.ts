@@ -206,7 +206,10 @@ export class Judge {
     const shown = (rows: number[]) =>
       JSON.stringify(rows.map((i) => values.map((value) => value[i])))
     const isTyped = sort.by.every(({ col }) =>
-      ids.every((r) => !isFormula(workbook.cellText(step.sheet, r, col))),
+      ids.every((r) => {
+        const text = workbook.cellText(step.sheet, r, col)
+        return text ? !isFormula(text) : workbook.sortValue(step.sheet, r, col) === ''
+      }),
     )
     if (isTyped && (this.tries.get(this.key) ?? 0) < 2 && shown(order) !== shown(step.order))
       this.fail('NOT SORTED', 'a sort left its rows out of order', this.key)
@@ -264,7 +267,8 @@ export class Judge {
     const was = undone === undefined ? undefined : this.sortedCells.get(undone)
     for (const [key, cell] of this.cells) {
       const held = was?.get(key)
-      if (held?.token === cell.token) cell.truth = held.truth
+      const isOwn = cell.rev === held?.rev || cell.by === author.who
+      if (held?.token === cell.token && isOwn) cell.truth = held.truth
     }
   }
 
@@ -408,10 +412,7 @@ function isLive(lists: Lists, sheet: string, r: string, c: string): boolean {
 export function isCovered(workbook: SharedWorkbook, sheet: string, r: string, c: string): boolean {
   const tab = workbook.lists.tab(sheet)
   if (!tab) return false
-  return workbook.objects(sheet).some(([, type, { range }]) => {
-    const box = type === 'merge' && range ? workbook.range(sheet, range) : null
-    return !!box && isHiddenBy(box, tab.rows.pos(r), tab.cols.pos(c))
-  })
+  return workbook.merges(sheet).some((box) => isHiddenBy(box, tab.rows.pos(r), tab.cols.pos(c)))
 }
 
 function carryText(text: CellText, sheet: string, { step, before, after }: Walked): CellText {

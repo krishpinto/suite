@@ -1,7 +1,8 @@
 import type { SavedCopy } from '../copy'
 import type { TabLines } from '../lists'
 import type { SavedChange } from './forms'
-import type { LandedText, SavedWork, Sender, Unsent } from './replica'
+import type { LandedText } from './landed'
+import type { SavedWork, Sender, Unsent } from './replica'
 import type { KeptEdits } from './types'
 
 export interface CopyPlace {
@@ -143,6 +144,8 @@ export async function openDevice(user: string, node: string): Promise<Device | n
 }
 
 class IndexedDevice implements Device {
+  private copying = Promise.resolve()
+
   constructor(
     private readonly db: IDBDatabase,
     private readonly node: string,
@@ -193,7 +196,17 @@ class IndexedDevice implements Device {
     return { lineage, epoch, apply, canWrite, copy, changes }
   }
 
-  async keepCopy(place: CopyPlace, copy: SavedCopy, changes: readonly SavedChange[]) {
+  keepCopy(place: CopyPlace, copy: SavedCopy, changes: readonly SavedChange[]): Promise<void> {
+    return this.inOrder(() => this.writeCopy(place, copy, changes))
+  }
+
+  private inOrder(write: () => Promise<void>): Promise<void> {
+    const written = this.copying.then(write)
+    this.copying = written.catch(() => {})
+    return written
+  }
+
+  private async writeCopy(place: CopyPlace, copy: SavedCopy, changes: readonly SavedChange[]) {
     const gz = await gzip(JSON.stringify(copy))
     await this.write(['copies', 'changes'], (tx) => {
       const row: CopyRow = { ...place, node: this.node, rev: copy.head.rev, gz }
@@ -208,7 +221,11 @@ class IndexedDevice implements Device {
       tx.objectStore('changes').put({ node: this.node, rev: change.rev, change })
   }
 
-  keepChanges({ lineage, epoch }: CopyPlace, changes: readonly SavedChange[]): Promise<void> {
+  keepChanges(place: CopyPlace, changes: readonly SavedChange[]): Promise<void> {
+    return this.inOrder(() => this.writeChanges(place, changes))
+  }
+
+  private writeChanges({ lineage, epoch }: CopyPlace, changes: readonly SavedChange[]) {
     return this.write(['copies', 'changes'], (tx) => {
       const held = tx.objectStore('copies').get(this.node)
       held.onsuccess = () => {
@@ -219,10 +236,12 @@ class IndexedDevice implements Device {
   }
 
   forgetCopy(): Promise<void> {
-    return this.write(['copies', 'changes'], (tx) => {
-      tx.objectStore('copies').delete(this.node)
-      tx.objectStore('changes').delete(this.range())
-    })
+    return this.inOrder(() =>
+      this.write(['copies', 'changes'], (tx) => {
+        tx.objectStore('copies').delete(this.node)
+        tx.objectStore('changes').delete(this.range())
+      }),
+    )
   }
 
   async leftovers(): Promise<Leftover[]> {

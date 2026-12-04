@@ -60,9 +60,9 @@ export function readReply({ status, bytes }: SyncAnswer): Reply {
   }
 }
 
-export function reasonOf({ body }: Reply): string | null {
-  if (typeof body.collab === 'string') return body.collab
-  return body.exc_type === 'CSRFTokenError' ? 'stale_session' : null
+export function refusalOf({ status, body }: Reply): SyncRefusal {
+  if (typeof body.collab === 'string') return new SyncRefusal(status, body.collab)
+  return new SyncRefusal(status, body.exc_type === 'CSRFTokenError' ? 'stale_session' : null)
 }
 
 export async function ask(host: SessionHost, request: SyncRequest): Promise<Reply> {
@@ -98,7 +98,7 @@ export function readPulled({ body }: Reply): Pulled | null {
 export async function downloadCopy(host: SessionHost, rev: number): Promise<SavedCopy> {
   const read = async (file: number) => {
     const reply = await ask(host, { address: 'copy', rev, file })
-    if (reply.status !== HTTP_OK) throw new SyncRefusal(reply.status, reasonOf(reply))
+    if (reply.status !== HTTP_OK) throw refusalOf(reply)
     return reply.body
   }
   const first = await read(0)
@@ -116,7 +116,7 @@ export async function downloadCopy(host: SessionHost, rev: number): Promise<Save
 
 export async function pullAfter(host: SessionHost, after: number): Promise<Pulled | 'rebuild'> {
   const reply = await ask(host, { address: 'pull', after })
-  if (reply.status !== HTTP_OK) throw new SyncRefusal(reply.status, reasonOf(reply))
+  if (reply.status !== HTTP_OK) throw refusalOf(reply)
   return readPulled(reply) ?? 'rebuild'
 }
 
@@ -140,7 +140,7 @@ export async function changesAfter(
 export async function readOpening(host: SessionHost): Promise<Opening | 'old'> {
   for (let tries = 1; ; tries++) {
     const reply = await ask(host, { address: 'open' })
-    if (reply.status !== HTTP_OK) throw new SyncRefusal(reply.status, reasonOf(reply))
+    if (reply.status !== HTTP_OK) throw refusalOf(reply)
     if (reply.body.state === 'old') return 'old'
     const pulled = readPulled(reply)
     const { copy: copyRev, can_write: canWrite } = reply.body
@@ -173,12 +173,10 @@ export async function loadCopies(
     if (!copies.has(rev)) copies.set(rev, await downloadCopy(host, rev))
 }
 
-export async function browserNumber(
-  host: SessionHost,
-  { sid }: { sid: string },
-): Promise<number | Reply> {
+export async function browserNumber(host: SessionHost, { sid }: { sid: string }): Promise<number> {
   const body = new TextEncoder().encode(JSON.stringify({ sid }))
   const reply = await ask(host, { address: 'session', body })
   const { browser } = reply.body
-  return reply.status === HTTP_OK && typeof browser === 'number' ? browser : reply
+  if (reply.status !== HTTP_OK || typeof browser !== 'number') throw refusalOf(reply)
+  return browser
 }

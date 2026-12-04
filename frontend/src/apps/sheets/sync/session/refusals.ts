@@ -1,4 +1,4 @@
-import { reasonOf, type Reply } from './opening'
+import type { SyncRefusal } from './opening'
 import type { Unsent } from './replica'
 import type { NoticeKind, Trouble } from './types'
 
@@ -27,12 +27,11 @@ export function refusalKind(reason: string, { form }: Unsent): NoticeKind | null
   return choosesName ? null : 'name-taken'
 }
 
-export function troubleOf(reply: Reply, lost: Trouble): Trouble | null {
-  const reason = reasonOf(reply)
+export function troubleOf({ status, reason }: SyncRefusal, lost: Trouble): Trouble | null {
   if (reason === 'signed_out') return 'signed-out'
   if (reason === 'locked') return 'locked'
   if (reason === 'user_changed') return 'other-user'
   if (reason === 'stale_session') return 'stale-session'
-  if (reply.status === 409 && (reason === 'old' || reason === 'moved')) return 'moved'
-  return reply.status === 403 || reply.status === 404 ? lost : null
+  if (status === 409 && (reason === 'old' || reason === 'moved')) return 'moved'
+  return status === 403 || status === 404 ? lost : null
 }

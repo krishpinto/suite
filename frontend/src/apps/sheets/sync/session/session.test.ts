@@ -3,7 +3,9 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { emptyCopy, MAIN } from '../test-workbook'
-import { openSheet, Session } from './session'
+import { openDevice } from './device'
+import { openSession, openSheet, Session } from './session'
+import { MemoryDevice } from './simulation/device'
 import { answerRequest, jsonAnswer } from './simulation/http'
 import { TestServer } from './simulation/server'
 import type {
@@ -32,7 +34,6 @@ class Net {
     return {
       node: this.node,
       user,
-      isOnline: this.isOnline,
       joinRooms: () => {},
       request: async (request) => {
         if (!this.isOnline) throw new TypeError('Failed to fetch')
@@ -53,8 +54,9 @@ class Net {
     })
   }
 
-  async open(user?: string, events: SessionEvents = {}): Promise<Tab> {
-    const opened = await openSheet(this.host(user))
+  async open(user?: string, events: SessionEvents = {}, device?: MemoryDevice): Promise<Tab> {
+    const host = this.host(user)
+    const opened = await (device ? openSession(host, device) : openSheet(host))
     if (opened.state !== 'open') throw new Error('The sheet is on the old system')
     this.sessions.add(opened.session)
     if (this.isOnline) opened.session.heard({ kind: 'joined' })
@@ -113,6 +115,10 @@ async function settle(ms = 0): Promise<void> {
   for (let i = 0; i < 12; i++) await new Promise((resolve) => setImmediate(resolve))
 }
 
+async function until(isTrue: () => boolean, ms = 0): Promise<void> {
+  for (let i = 0; i < 200 && !isTrue(); i++) await settle(ms)
+}
+
 class FakeLocks {
   private readonly held = new Map<string, () => void>()
   private readonly waiting: [string, () => void][] = []
@@ -154,7 +160,9 @@ afterEach(() => {
 describe('a sheet on the new sync', () => {
   it('shows an edit at once, sends it and counts it until it is saved', async () => {
     const net = new Net()
-    const [ada, ben] = [await net.open(), await net.open('ben@example.com')]
+    const recalculated = vi.fn()
+    const ada = await net.open(undefined, { recalculated })
+    const ben = await net.open('ben@example.com')
 
     const { state } = ada.type('A1', '2')
     ada.type('B1', '=A1*2')
@@ -162,6 +170,8 @@ describe('a sheet on the new sync', () => {
     expect([state, ada.shown('B1'), ada.session.status.unsent]).toEqual(['shown', '4', 2])
     await settle(100)
     expect([ada.session.status.unsent, ben.shown('B1'), net.server.head]).toEqual([0, '4', 2])
+    expect(ada.shown('B1')).toBe('4')
+    expect(recalculated).toHaveBeenCalled()
   })
 
   it('makes one change and one undo step of everything between begin and finish', async () => {
@@ -185,6 +195,16 @@ describe('a sheet on the new sync', () => {
     session.cancel()
     await settle(100)
     expect([tab.text('A1'), net.server.head]).toEqual(['', 2])
+  })
+
+  it('sends half an emoji as a mark that every server takes', async () => {
+    const net = new Net()
+    const tab = await net.open()
+    tab.type('A1', 'a\ud83d')
+    tab.session.edit({ op: 'tab', do: 'rename', sheet: MAIN, name: 'b\ud83d' })
+    await settle(100)
+    const names = net.server.lists.live().map(({ name }) => name)
+    expect([tab.text('A1'), names[0]]).toEqual(['a\ufffd', 'b\ufffd'])
   })
 
   it('keeps cell edits made offline and refuses layout changes with a reason', async () => {
@@ -266,10 +286,22 @@ describe('unsent changes', () => {
       0,
     ])
     expect(net.server.head).toBe(3)
+    await net.go(false)
+    net.crash(third)
+    const offline = await net.open()
+    offline.type('B1', 'typed offline')
+    await settle()
+    net.crash(offline)
+    const taker = await net.open()
+    expect(taker.text('B1')).toBe('typed offline')
+    await net.go(true)
+    await settle(1000)
+    expect([net.server.head, taker.session.status.unsent]).toEqual([4, 0])
+    net.crash(taker)
 
     const later = await net.open()
     await settle(1000)
-    expect([later.text('A2'), net.server.head]).toEqual(['newer', 3])
+    expect([later.text('A2'), net.server.head]).toEqual(['newer', 4])
   })
 
   it('are saved once when the answer was lost with the tab', async () => {
@@ -303,12 +335,94 @@ describe('unsent changes', () => {
     expect([first.text('B1'), second.text('A1')]).toEqual(['', ''])
 
     await first.session.close()
-    await settle()
+    await until(() => second.session.status.unsent === 2)
     expect([second.text('A1'), second.session.status.unsent]).toEqual(['first', 2])
 
     await net.go(true)
     await settle(1000)
     expect([net.server.head, second.session.status.unsent]).toEqual([2, 0])
+  })
+
+  it('of a closed tab land where they were typed, also when the other tab was behind', async () => {
+    vi.stubGlobal('navigator', { locks: new FakeLocks() })
+    const net = new Net()
+    const [ahead, behind] = [await net.open(), await net.open()]
+    const ben = await net.open('ben@example.com')
+    for (const [cell, text] of Object.entries({ A1: '3', A2: '2', A3: '1' })) ben.type(cell, text)
+    await settle(100)
+    const heard = vi.spyOn(behind.session, 'heard').mockImplementation(() => {})
+    ben.session.edit({
+      op: 'sort',
+      sheet: MAIN,
+      rows: [[0, 1, 3]],
+      cols: [[0, 1, 1]],
+      by: [{ col: '0.1', direction: 'asc' }],
+    })
+    await settle(100)
+    heard.mockRestore()
+    await net.go(false)
+    ahead.type('C1', 'beside 1')
+    await settle()
+    await ahead.session.close()
+    await until(() => behind.session.status.unsent === 1)
+
+    await net.go(true)
+    await settle(2000)
+
+    expect([behind.text('A1'), behind.text('C1'), behind.text('C3')]).toEqual(['1', 'beside 1', ''])
+    expect(net.server.head).toBe(5)
+  })
+
+  it('typed while another tab reads what was left are taken over too', async () => {
+    vi.stubGlobal('navigator', { locks: new FakeLocks() })
+    const net = new Net()
+    const device = new MemoryDevice()
+    const first = await net.open(undefined, {}, device)
+    await net.go(false)
+    first.type('A1', 'one')
+    await settle()
+    const read = device.leftovers.bind(device)
+    vi.spyOn(device, 'leftovers').mockImplementationOnce(async () => {
+      const found = await read()
+      first.type('A2', 'two')
+      await first.session.close()
+      return found
+    })
+
+    const second = await net.open(undefined, {}, device)
+
+    expect([second.text('A1'), second.text('A2')]).toEqual(['one', 'two'])
+  })
+
+  it('the browser could not store are stored again, and said to be at risk until then', async () => {
+    const net = new Net()
+    const device = new MemoryDevice()
+    const tab = await net.open(undefined, {}, device)
+    net.answer = ({ address }) =>
+      address === 'push' ? jsonAnswer(423, { collab: 'busy', retry_ms: 60_000 }) : undefined
+    const full = vi.spyOn(device, 'keepUnsent').mockRejectedValue(new Error('QuotaExceededError'))
+    tab.type('A1', 'large')
+    await settle()
+    expect(tab.session.status.isKeptOnDevice).toBe(false)
+
+    full.mockRestore()
+    tab.type('A2', 'small')
+    await settle()
+    expect(tab.session.status.isKeptOnDevice).toBe(true)
+    expect((await device.leftovers())[0]?.work.unsent).toHaveLength(2)
+  })
+
+  it('in an unfinished action survive opening the sheet again', async () => {
+    const net = new Net()
+    const tab = await net.open()
+    tab.session.begin()
+    tab.type('A1', 'kept')
+    net.server.epoch++
+    tab.session.heard({ kind: 'visible' })
+    await settle(1000)
+    tab.session.finish()
+    await settle(1000)
+    expect([tab.text('A1'), net.server.head]).toEqual(['kept', 1])
   })
 
   it('are set aside when someone may no longer edit', async () => {
@@ -327,6 +441,17 @@ describe('unsent changes', () => {
 })
 
 describe('without internet', () => {
+  it('opens with what arrived while the copy was still being stored', async () => {
+    const device = await openDevice('ada@example.com', 'stored')
+    const place = { lineage: 'L1', epoch: 1, apply: 1, canWrite: true }
+    const change = { rev: 1, session: 1, seq: 1, change: { v: 1, frame: 0, ops: [] } }
+    await Promise.all([
+      device?.keepCopy(place, emptyCopy, []),
+      device?.keepChanges(place, [change]),
+    ])
+    expect((await device?.copy())?.changes).toEqual([change])
+  })
+
   it('opens only what this person opened before, and nothing after access was lost', async () => {
     const net = new Net()
     const tab = await net.open()
@@ -442,6 +567,21 @@ describe('what the server answers to a change', () => {
     await settle(5000)
     expect([net.server.head, tab.notices, tab.session.status.unsent]).toEqual([1, [], 0])
   })
+})
+
+it('a sheet opens, saves and catches up although the server is busy or restarting', async () => {
+  const net = new Net()
+  const left = { session: 1, pull: 2 }
+  net.answer = ({ address }) => {
+    if (address === 'session' && left.session-- > 0)
+      return jsonAnswer(423, { collab: 'busy', retry_ms: 300 })
+    return address === 'pull' && left.pull-- > 0 ? jsonAnswer(502, 'Bad gateway') : undefined
+  }
+  const tab = await net.open()
+  tab.type('A1', 'saved')
+  await until(() => net.server.head === 1, 1000)
+  await settle(1000)
+  expect([net.server.head, tab.session.status.unsent]).toEqual([1, 0])
 })
 
 it('a missed live update is found again', async () => {

@@ -18,7 +18,7 @@ const person = (acts: Act[], more: Partial<PersonScript> = {}): PersonScript => 
   delay: 20,
   isSure: true,
   offline: [],
-  reload: null,
+  reloads: [],
   ...more,
   acts,
 })
@@ -59,7 +59,7 @@ const CASES = {
       result.tabs.length === 1 && [0, 1].some((who) => isTold(result, who, 'last-tab')),
   },
   'a save whose answer is lost in a reload is saved once': {
-    people: [person([type(1000, 0, 0, 'kept')], { delay: 50, reload: 1060 }), person([])],
+    people: [person([type(1000, 0, 0, 'kept')], { delay: 50, reloads: [1060] }), person([])],
     check: ({ texts, world }) => texts['Main!A1'] === 'kept' && world.server.head === 1,
   },
   'undo of a deleted column: formulas that used it work again': {
@@ -185,7 +185,7 @@ const CASES = {
   },
   'the author of a change that IronCalc refuses reloads before it is taken back': {
     hasFaults: true,
-    people: [person([edit(1000, insertAt('0.3', 3))], { reload: 1100 }), person([])],
+    people: [person([edit(1000, insertAt('0.3', 3))], { reloads: [1100] }), person([])],
     check: (result) => isTold(result, 0, 'refused'),
   },
   'the name of a deleted tab was taken before the undo': {
@@ -225,7 +225,7 @@ const CASES = {
   },
   'unsent before a reload, and typed again after it': {
     people: [
-      person([type(1000, 0, 0, 'x'), type(1800, 0, 0, 'y')], { reload: 1010, delay: 40 }),
+      person([type(1000, 0, 0, 'x'), type(1800, 0, 0, 'y')], { reloads: [1010], delay: 40 }),
       person([edit(995, insertAt('0.6'))], { delay: 5 }),
     ],
     check: ({ texts }) => texts['Main!A1'] === 'y',
@@ -364,6 +364,60 @@ const CASES = {
       person([type(1001, 5, 0, '0')], { delay: 5 }),
     ],
     check: ({ texts }) => texts['Main!A1'] === '0',
+  },
+  'a sort puts words, numbers and blanks in order, whatever is beside them': {
+    people: [
+      person([
+        type(500, 0, 6, '5'),
+        type(700, 2, 6, 'word'),
+        type(900, 3, 6, '30'),
+        did(1500, 'sort', { ...all, through: 3, left: 6, right: 6, key: 6, direction: 'desc' }),
+      ]),
+      person([]),
+    ],
+    check: ({ texts }) =>
+      texts['Main!G1'] === 'word' &&
+      texts['Main!G2'] === '30' &&
+      texts['Main!G3'] === '5' &&
+      !texts['Main!G4'],
+  },
+  'cells cut from a tab that is waiting to be sorted': {
+    people: [
+      person(
+        [
+          type(1000, 0, 6, 'on its way'),
+          did(1010, 'sort', { ...all, tab: '0.2', through: 4, right: 1 }),
+          did(1020, 'copy', { tab: '0.2', row: 1, col: 0, height: 1, width: 1, isCut: true }),
+          did(1030, 'paste', { row: 5, col: 6 }),
+        ],
+        { delay: 200 },
+      ),
+      person([]),
+    ],
+    check: ({ shown }) => shown['Main!G6'],
+  },
+  'undo of a row insert that is still on its way leaves what was typed after it': {
+    people: [
+      person([edit(1000, insertAt('0.3')), did(1010, 'undo'), type(1020, 0, 6, 'kept')], {
+        delay: 200,
+      }),
+      person([]),
+    ],
+    check: ({ texts, world }) => texts['Main!G1'] === 'kept' && world.server.head === 3,
+  },
+  'undo of a change that is then refused undoes nothing else': {
+    people: [
+      person(
+        [
+          type(500, 0, 6, 'kept'),
+          did(1500, 'renameTab', { tab: '0.1', text: 'Data' }),
+          did(1510, 'undo'),
+        ],
+        { delay: 200 },
+      ),
+      person([type(3000, 1, 6, 'x')]),
+    ],
+    check: ({ texts }) => texts['Main!G1'] === 'kept',
   },
   "'007 stays text when a row is added above it": {
     people: [person([type(1000, 5, 6, "'007"), edit(2000, insertAt('0.1'))]), person([])],

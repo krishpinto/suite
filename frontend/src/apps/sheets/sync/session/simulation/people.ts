@@ -46,7 +46,7 @@ export interface Act {
 export interface PersonScript {
   acts: Act[]
   offline: [from: number, to: number][]
-  reload: number | null
+  reloads: number[]
   delay?: number
   isSure?: boolean
 }
@@ -249,8 +249,11 @@ export function makeScript(seed: number, people: number, mix: Mix, hasFaults = f
     const isOffline = luck() < mix.offline
     const from = Math.round(luck() * at)
     const to = from + 1000 + Math.round(luck() * 7000)
-    const reload = luck() < mix.reload ? Math.round(luck() * at) : null
-    return { acts, offline: isOffline ? [[from, to]] : [], reload }
+    const reloads = luck() < mix.reload ? [Math.round(luck() * at)] : []
+    const isReloadedOffline = isOffline && luck() < mix.reload * 2
+    const inBetween = () => Math.round(from + luck() * (to - from))
+    if (isReloadedOffline) reloads.push(inBetween(), inBetween())
+    return { acts, offline: isOffline ? [[from, to]] : [], reloads }
   })
   return {
     seed,
