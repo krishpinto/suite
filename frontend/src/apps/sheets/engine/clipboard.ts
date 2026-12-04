@@ -21,6 +21,9 @@ export interface ClipboardDeps {
   cells: CellPort & {
     formulas(): Promise<SheetFormulas[]>
     overwrite(sheet: string, map: Record<string, string>): Promise<void>
+    copy?(area: Rect & { sheet: string }): void
+    copied?(): Promise<{ rect: Rect; inputs: string[][] } | null>
+    move?(from: Rect & { sheet: string }, to: CellPos & { sheet: string }): boolean
   }
   getCurrentSheet: () => string
   formats?: Pick<FormatsEngine, 'get' | 'set' | 'clear'> | null
@@ -79,6 +82,7 @@ export function createClipboard({
     _srcSel = sel
     _srcSheet = sn
     _pivot = getPivotAt ? getPivotAt(sel, sn) : null
+    cells.copy?.({ r0, c0, r1, c1, sheet: sn })
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
         const key = `${r - r0},${c - c0}`
@@ -267,6 +271,17 @@ export function createClipboard({
     }
   }
 
+  async function _followSource(data: Record<string, string>) {
+    const now = await cells.copied?.()
+    if (!now || !_srcSel || data !== _data) return
+    _srcSel = { ..._srcSel, ...now.rect }
+    now.inputs.forEach((row, r) =>
+      row.forEach((input, c) => {
+        if (input.startsWith('=')) data[`${r},${c}`] = input
+      }),
+    )
+  }
+
   async function paste(
     anchorId: string,
     historyPush?: HistoryPush,
@@ -281,6 +296,7 @@ export function createClipboard({
     if (!data) return
     const anch = parseCellId(anchorId)
     if (!anch) return
+    await _followSource(data)
     const srcSel = _srcSel
     const shown = _shown
     if (!srcSel || !shown) throw new Error('Captured clipboard context is missing')
@@ -296,8 +312,14 @@ export function createClipboard({
     }
 
     const writes: Record<string, string> = {}
+    const isMoved =
+      _mode === 'cut' &&
+      kind === 'all' &&
+      _srcSheet !== null &&
+      targets.length === Object.keys(data).length &&
+      !!cells.move?.({ ...srcSel, sheet: _srcSheet }, { ...anch, sheet: sh })
     const wantValues = kind === 'all' || kind === 'formulas' || kind === 'values'
-    if (wantValues) {
+    if (wantValues && !isMoved) {
       for (const { r, c, dr, dc } of targets) {
         const id = colLabel(c) + (r + 1)
         const key = `${dr},${dc}`
@@ -363,7 +385,7 @@ export function createClipboard({
           if (formats) formats.clear(id, src)
           if (validation) validation.clear(id, src)
         }
-      cells.write(src, clears)
+      if (!isMoved) cells.write(src, clears)
       clear()
     }
     historyPush?.()

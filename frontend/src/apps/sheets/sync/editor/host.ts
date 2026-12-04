@@ -141,6 +141,10 @@ export class SyncHost {
         session.workbook.evaluate()
         this.version++
         return this.post({ kind: 'recalculated' })
+      case 'copy':
+        return session.copy(message.area)
+      case 'copied':
+        return this.post({ kind: 'copied', copied: session.copied() })
       case 'heard':
         return session.heard(message.event)
       case 'access':

@@ -5,19 +5,27 @@ import type { Banner } from '../../collab/messages'
 import type { readPresence } from '../../collab/presence'
 import type { RestoreNotice } from '../../collab/restore'
 import type { Selection } from '../../collab/selection'
-import type { SheetSync, SyncEvents, SyncStatus } from '../../collab/sheet-sync'
+import type {
+  CopiedArea,
+  LineChange,
+  SheetSync,
+  SortRequest,
+  SyncEvents,
+  SyncStatus,
+} from '../../collab/sheet-sync'
 import { STORE_NAMES } from '../../collab/stores'
 import type { UndoResult } from '../../collab/undo'
 import type { WorkbookClient } from '../../core/client'
 import { validateCommand, type NonBatchCommand } from '../../core/commands'
 import type { Format, FormatSheet } from '../../engine/formats'
 import type { NamedRange } from '../../engine/named-ranges'
+import type { CellPos, Rect } from '../../engine/types'
 import { cellId, parseCellId } from '../../utils/cells'
 import { Lists, type Tab } from '../lists'
 import { noticeText, troubleText } from '../session/notices'
-import type { EditResult, SessionStatus } from '../session/types'
+import type { CellArea, CopiedCells, EditResult, SessionStatus } from '../session/types'
 import type { CellRange, HeldLine, Style } from '../steps'
-import { commandEdits, joined } from './commands'
+import { commandEdits, joined, lineEdit } from './commands'
 import type { FromWorker, PageEdit, Shown, TabShown, ToWorker } from './messages'
 import { idsOf, readSource, rectOf } from './places'
 import { StoreEdits, type EditorStores } from './storeEdits'
@@ -83,6 +91,8 @@ export class EditorSync implements SheetSync {
   private selected: Memo | null = null
   private sent = 0
   private isActing = false
+  private arranged: (() => void)[] = []
+  private readonly copies: ((copied: CopiedCells | null) => void)[] = []
   private localWrites: NonBatchCommand[] | null = null
   isDayFirst = false
 
@@ -133,6 +143,7 @@ export class EditorSync implements SheetSync {
       if (message.result.state === 'refused') toast.info(noticeText(message.result.notice))
     } else if (message.kind === 'shown') this.show(message.shown)
     else if (message.kind === 'recalculated') void this.options.client.refresh()
+    else if (message.kind === 'copied') this.copies.shift()?.(message.copied)
     else if (message.kind === 'notice') toast.info(noticeText(message.notice))
     else if (message.kind === 'status') {
       const { canUndo, canRedo } = this.session
@@ -184,6 +195,62 @@ export class EditorSync implements SheetSync {
     this.isActing = false
     const memo = this.memoOf(this.options.getSelection())
     await this.ask((n) => ({ kind: 'finish', n, memo }))
+  }
+
+  arrange(change: LineChange, _showNow: () => void, shown: () => void): void {
+    const edit = lineEdit(change, this.lists)
+    if (!edit) return
+    void this.send([edit])
+    this.arranged.push(shown)
+    void this.commit()
+  }
+
+  sort({ sheet, rect, col, dir }: SortRequest): boolean {
+    const tab = this.lists.named(sheet)
+    const key = tab?.cols.at(col)
+    if (!tab || !key) return false
+    const rows = tab.rows.between(rect.r0, rect.r1)
+    const cols = tab.cols.between(rect.c0, rect.c1)
+    void this.send([{ op: 'sort', sheet: tab.id, rows, cols, by: [{ col: key, direction: dir }] }])
+    void this.commit()
+    return true
+  }
+
+  moveCells(from: Rect & { sheet: string }, to: CellPos & { sheet: string }): boolean {
+    const area = this.areaOf(from)
+    const tab = this.lists.named(to.sheet)
+    const [row, col] = [tab?.rows.at(to.row), tab?.cols.at(to.col)]
+    if (!area || !tab || !row || !col) return false
+    void this.send([{ op: 'moveCells', from: area, to: { sheet: tab.id, row, col } }])
+    void this.options.client.refresh()
+    return true
+  }
+
+  private areaOf({ sheet, r0, c0, r1, c1 }: Rect & { sheet: string }): CellArea | null {
+    const tab = this.lists.named(sheet)
+    return (
+      (tab && { sheet: tab.id, rows: tab.rows.between(r0, r1), cols: tab.cols.between(c0, c1) }) ??
+      null
+    )
+  }
+
+  copy(source: Rect & { sheet: string }): void {
+    const area = this.areaOf(source)
+    if (area) this.options.post({ kind: 'copy', area })
+  }
+
+  async copied(): Promise<CopiedArea | null> {
+    const copied = await new Promise<CopiedCells | null>((resolve) => {
+      this.copies.push(resolve)
+      this.options.post({ kind: 'copied' })
+    })
+    const tab = copied && this.lists.tab(copied.area.sheet)
+    const [r0, c0] = [copied?.area.rows[0], copied?.area.cols[0]]
+    if (!copied || !tab || !r0 || !c0) return null
+    const [top, left] = [tab.rows.pos(`${r0[0]}.${r0[1]}`), tab.cols.pos(`${c0[0]}.${c0[1]}`)]
+    const [height, width] = [copied.texts.length, copied.texts[0]?.length ?? 0]
+    const rect = { r0: top, c0: left, r1: top + height - 1, c1: left + width - 1 }
+    return { rect, inputs: copied.texts }
   }
 
   localOnly = <Result>(fn: () => Result): Result => {
@@ -306,6 +373,8 @@ export class EditorSync implements SheetSync {
       stores: [...STORE_NAMES],
     }
     this.events?.remote(change)
+    if (!shown.isLayout) return
+    for (const tell of this.arranged.splice(0)) tell()
   }
 
   private apply({ lists, tabs, names, dateOrder }: Shown): void {

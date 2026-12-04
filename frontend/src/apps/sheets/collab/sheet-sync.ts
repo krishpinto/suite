@@ -1,5 +1,6 @@
 import type { LostAccess } from '@/platform/collab'
 
+import type { CellPos, Rect } from '../engine/types'
 import type { RemoteChange } from './glue'
 import type { Banner, SaveState } from './messages'
 import type { Person, readPresence } from './presence'
@@ -18,6 +19,28 @@ export interface SyncStatus {
   shouldReopen: boolean
 }
 
+export interface LineChange {
+  type: 'insertRows' | 'insertColumns' | 'deleteRows' | 'deleteColumns' | 'moveColumns'
+  sheet: string
+  at: number
+  count: number
+  delta?: number
+  like?: number
+  numberFormats?: ReadonlyMap<number, string>
+}
+
+export interface SortRequest {
+  sheet: string
+  rect: Rect
+  col: number
+  dir: 'asc' | 'desc'
+}
+
+export interface CopiedArea {
+  rect: Rect
+  inputs: string[][]
+}
+
 export interface SyncEvents {
   status(): void
   remote(change: RemoteChange): void
@@ -33,6 +56,11 @@ export interface SheetSync {
   readonly isDayFirst: boolean
   listen(events: SyncEvents): () => void
   dispatch(command: unknown): void
+  arrange(change: LineChange, showNow: () => void, shown: () => void): void
+  sort(request: SortRequest): boolean
+  moveCells(from: Rect & { sheet: string }, to: CellPos & { sheet: string }): boolean
+  copy(area: Rect & { sheet: string }): void
+  copied(): Promise<CopiedArea | null>
   localOnly<T>(fn: () => T): T
   commit(): Promise<void>
   undo(): Promise<UndoResult>

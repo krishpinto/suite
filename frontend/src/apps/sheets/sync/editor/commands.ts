@@ -1,3 +1,4 @@
+import type { LineChange } from '../../collab/sheet-sync'
 import type { NonBatchCommand } from '../../core/commands'
 import type { Lists, Tab } from '../lists'
 import type { PageEdit } from './messages'
@@ -78,4 +79,25 @@ export function joined(edits: readonly PageEdit[]): PageEdit[] {
     else out.push(edit)
   }
   return out
+}
+
+export function lineEdit(change: LineChange, lists: Lists): PageEdit | null {
+  const { type, at, count, delta = 0, like, numberFormats } = change
+  const tab = lists.named(change.sheet)
+  if (!tab) return null
+  const axis = type === 'insertRows' || type === 'deleteRows' ? 'row' : 'col'
+  const [line, across] = axis === 'row' ? [tab.rows, tab.cols] : [tab.cols, tab.rows]
+  const place = { sheet: tab.id, axis } as const
+  const ids = line.between(at, at + count - 1)
+  if (type === 'deleteRows' || type === 'deleteColumns') return { op: 'delete', ...place, ids }
+  if (type === 'moveColumns') {
+    const before = line.at(delta > 0 ? at + count + delta : at + delta)
+    return { op: 'move', ...place, ids, before }
+  }
+  const typed = [...(numberFormats ?? [])].flatMap(([pos, format]): [string, string][] => {
+    const id = across.at(pos)
+    return id ? [[id, format]] : []
+  })
+  const look = like === undefined ? null : line.at(like)
+  return { op: 'addLines', ...place, count, before: line.at(at), like: look, numberFormats: typed }
 }

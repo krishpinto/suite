@@ -1,6 +1,8 @@
 import type { Axis, Run } from '../ids'
 import type { TabLines } from '../lists'
 import type {
+  CellArea,
+  CopiedCells,
   Edit,
   EditResult,
   LiveEvent,
@@ -56,7 +58,8 @@ export type ToWorker =
   | { kind: 'pivot'; id: string; table: string[][] | null }
   | { kind: 'heard'; event: LiveEvent }
   | { kind: 'answer'; n: number; answer: SyncAnswer | null }
-  | { kind: 'access' | 'send' | 'close' }
+  | { kind: 'copy'; area: CellArea }
+  | { kind: 'copied' | 'access' | 'send' | 'close' }
 
 export type FromWorker =
   | { kind: 'opened'; shown: Shown; status: SessionStatus }
@@ -68,6 +71,7 @@ export type FromWorker =
   | { kind: 'recalculated' }
   | { kind: 'status'; status: SessionStatus }
   | { kind: 'notice'; notice: Notice }
+  | { kind: 'copied'; copied: CopiedCells | null }
   | { kind: 'request'; n: number; request: SyncRequest }
   | { kind: 'rooms'; rooms: RoomKeys }
   | { kind: 'closed' }

@@ -76,6 +76,14 @@ function yjsSync(sheet: SheetRoom, getSelection: () => Selection | null): SheetS
       return () => offs.forEach((off) => off?.())
     },
     dispatch: glue.dispatch,
+    arrange(_change, showNow, shown) {
+      showNow()
+      shown()
+    },
+    sort: () => false,
+    moveCells: () => false,
+    copy() {},
+    copied: () => Promise.resolve(null),
     localOnly: glue.localOnly,
     commit: glue.commit,
     undo: undo.undo,

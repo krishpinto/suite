@@ -56,4 +56,39 @@ describe('two editors on one new-sync sheet', { timeout: 20_000 }, () => {
     expect(await shownIn(ben, 'Plan')).toEqual({ A1: 'hello' })
     expect(await shownIn(ann, 'Plan')).toEqual({ A1: 'hello' })
   })
+
+  it('adds a row that looks like the one above it, and others follow it', async () => {
+    const { ann, ben } = await two()
+    await type(ann, { A1: '1', A2: '2', A3: '=SUM(A1:A2)' })
+    ann.stores.formats.applyToRange(['A2'], { bold: true }, 'Main')
+    await ann.sync.commit()
+    await settle()
+    const shown = vi.fn()
+    const row = { type: 'insertRows' as const, sheet: 'Main', at: 2, count: 1, like: 1 }
+    ann.sync.arrange(row, () => {}, shown)
+    await settle()
+    expect(shown).toHaveBeenCalledTimes(1)
+    for (const editor of [ann, ben]) {
+      expect(await shownIn(editor)).toEqual({ A1: '1', A2: '2', A4: '3' })
+      expect(editor.stores.formats.get('A3', 'Main')).toEqual({ bold: true })
+    }
+    await ann.sync.undo()
+    await settle()
+    expect(await shownIn(ben)).toEqual({ A1: '1', A2: '2', A3: '3' })
+  })
+
+  it('sorts, and moves cut cells with the formulas that use them', async () => {
+    const { ann, ben } = await two()
+    await type(ann, { A1: '3', A2: '1', A3: '2', C1: '=A3*10' })
+    const rect = { r0: 0, c0: 0, r1: 2, c1: 0 }
+    ann.sync.sort({ sheet: 'Main', rect, col: 0, dir: 'asc' })
+    await settle()
+    expect(await shownIn(ben)).toEqual({ A1: '1', A2: '2', A3: '3', C1: '30' })
+    const from = { sheet: 'Main', r0: 2, c0: 0, r1: 2, c1: 0 }
+    ann.sync.moveCells(from, { sheet: 'Data', row: 4, col: 1 })
+    await ann.sync.commit()
+    await settle()
+    expect(await shownIn(ben)).toEqual({ A1: '1', A2: '2', C1: '30' })
+    expect(await shownIn(ben, 'Data')).toEqual({ B5: '3' })
+  })
 })

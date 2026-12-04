@@ -13,7 +13,7 @@ import type { RemoteChange } from '../../collab/glue'
 import { notUpgradedBanner, upgradingBanner } from '../../collab/messages'
 import type { RestoreNotice } from '../../collab/restore'
 import type { Selection } from '../../collab/selection'
-import type { SheetSync, SyncStatus } from '../../collab/sheet-sync'
+import type { LineChange, SheetSync, SortRequest, SyncStatus } from '../../collab/sheet-sync'
 import type { GlueStores } from '../../collab/stores'
 import type { TypedInputs } from '../../collab/typed-inputs'
 import { openYjsSync } from '../../collab/yjs-sync'
@@ -136,6 +136,21 @@ export function useCollabRoom({
     s.dispatch(cmd)
     if (localDepth) return
     commitSoon ??= setTimeout(() => void commit(), commitSoonMs)
+  }
+
+  function arrange(change: LineChange, showNow: () => void, shown: () => void = () => {}) {
+    sync.value?.arrange(change, showNow, shown)
+  }
+
+  function sort(request: SortRequest): boolean {
+    return sync.value?.sort(request) ?? false
+  }
+
+  const clipboard = {
+    move: (...places: Parameters<SheetSync['moveCells']>) =>
+      sync.value?.moveCells(...places) ?? false,
+    copy: (...area: Parameters<SheetSync['copy']>) => sync.value?.copy(...area),
+    copied: async () => (await sync.value?.copied()) ?? null,
   }
 
   function cancelCommitSoon() {
@@ -261,6 +276,9 @@ export function useCollabRoom({
     setDayFirst,
     conversion,
     dispatch,
+    arrange,
+    sort,
+    clipboard,
     commit,
     localOnly,
     undo: () => step('undo'),

@@ -926,6 +926,7 @@ const sortFilter = createSortFilter(
   {
     read: (sn, rect, opts) => _readRect(sn, rect, opts),
     write: (sn, map) => _writeInputs(sn, map),
+    sort: (request) => collab.sort(request),
   },
   () => isDayFirst.value,
 )
@@ -946,6 +947,9 @@ const clipboard = createClipboard({
     write: (sn, map) => _writeInputs(sn, map),
     overwrite: (sn, map) => _overwriteInputs(sn, map),
     formulas: () => _readFormulas(),
+    copy: (area) => collab.clipboard.copy(area),
+    copied: () => collab.clipboard.copied(),
+    move: (from, to) => collab.clipboard.move(from, to),
   },
   getCurrentSheet: () => currentSheet.value,
   formats,
@@ -3533,7 +3537,18 @@ function _onDocMouseDown(e) {
   }
 }
 
-function _structural(axis, map, forward, copyFormats) {
+function _structural(axis, map, forward, { copyFormats, shown, ...change } = {}) {
+  const { type, payload } = forward
+  const at = (axis === 'row' ? payload.row : payload.col) - 1
+  const { count, delta } = payload
+  collab.arrange(
+    { type, sheet: currentSheet.value, at, count, delta, ...change },
+    () => _arrangeNow(axis, map, forward, copyFormats),
+    shown,
+  )
+}
+
+function _arrangeNow(axis, map, forward, copyFormats) {
   const sn = currentSheet.value
   _dispatch(_command(forward.type, { sheet: sn, ...forward.payload }))
   const engines = [
@@ -3583,11 +3598,13 @@ async function _insertLines(axis, at, source, count) {
   const from = source < at ? source : source + count
   const payload = axis === 'row' ? { row: at + 1, count } : { col: at + 1, count }
   const type = axis === 'row' ? 'insertRows' : 'insertColumns'
-  _structural(axis, insertMap(at, count), { type, payload }, (sn) => {
+  const copyFormats = (sn) => {
     if (axis === 'row') formats.copyRow(from, at, count, sn)
     else formats.copyCol(from, at, count, sn)
     formats.setNumberFormats(axis, at, count, typed, sn)
-  })
+  }
+  const change = { copyFormats, like: source, numberFormats: typed }
+  _structural(axis, insertMap(at, count), { type, payload }, change)
 }
 
 function doInsertRow(below = false, count = _targetRows().count) {
@@ -3800,17 +3817,16 @@ function doMoveCol(fromCol, toCol, count = 1) {
   if (toCol >= fromCol && toCol <= fromCol + count) return
   const dest = toCol <= fromCol ? toCol : toCol - count
   const delta = dest - fromCol
-  _structural('col', moveMap(fromCol, toCol, count), {
-    type: 'moveColumns',
-    payload: { col: fromCol + 1, count, delta },
-  })
-  grid.setSelection({
-    r0: 0,
-    c0: dest,
-    r1: 1e7,
-    c1: dest + count - 1,
-    mode: 'col',
-  })
+  const forward = { type: 'moveColumns', payload: { col: fromCol + 1, count, delta } }
+  const selectMoved = () =>
+    grid.setSelection({
+      r0: 0,
+      c0: dest,
+      r1: 1e7,
+      c1: dest + count - 1,
+      mode: 'col',
+    })
+  _structural('col', moveMap(fromCol, toCol, count), forward, { shown: selectMoved })
 }
 
 function doMoveColLeft() {
