@@ -24,6 +24,15 @@ describe('two editors on one new-sync sheet', { timeout: 20_000 }, () => {
     expect(await shownIn(await openEditor(sheet, 'cas'))).toEqual(expected)
   })
 
+  it('a formula keeps its value once the server has confirmed it', async () => {
+    const { ann } = await two()
+    await type(ann, { A1: '5' })
+    await settle()
+    await type(ann, { A2: '=A1*2' })
+    await settle()
+    expect(await shownIn(ann)).toEqual({ A1: '5', A2: '10' })
+  })
+
   it('shares formats, notes and charts, and takes them back with undo', async () => {
     const { ann, ben } = await two()
     ann.stores.formats.applyToRange(['A1', 'B1'], { bold: true }, 'Main')

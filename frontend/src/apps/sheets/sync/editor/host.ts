@@ -51,8 +51,7 @@ export class SyncHost {
     else if (message.kind === 'compare') {
       const now: SavedCopy = JSON.parse(new TextDecoder().decode(message.now))
       this.post({ kind: 'compared', cells: await changesSince(message.bytes, now) })
-    }
-    else if (message.kind === 'answer') this.answered(message.n, message.answer)
+    } else if (message.kind === 'answer') this.answered(message.n, message.answer)
     else if (this.session) await this.run(this.session, message)
   }
 

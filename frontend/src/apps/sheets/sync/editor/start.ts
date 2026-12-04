@@ -31,7 +31,11 @@ function isEditorStores(stores: GlueStores): stores is EditorStores {
   return !!stores.formats && 'trackWrites' in stores.formats
 }
 
-export async function openNewSync({ session, stores, ...options }: StartOptions): Promise<OpenedSync> {
+export async function openNewSync({
+  session,
+  stores,
+  ...options
+}: StartOptions): Promise<OpenedSync> {
   if (!isEditorStores(stores)) throw new TypeError('The editor has no formats')
   const host = pageHost(session)
   const opened = await openEditorSync({ ...options, stores, host, link: spawn() })
