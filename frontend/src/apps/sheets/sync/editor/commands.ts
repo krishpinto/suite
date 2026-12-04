@@ -1,0 +1,81 @@
+import type { NonBatchCommand } from '../../core/commands'
+import type { Lists, Tab } from '../lists'
+import type { PageEdit } from './messages'
+
+let newTabs = 0
+
+export function commandEdits(command: NonBatchCommand, lists: Lists): PageEdit[] {
+  const at = (name: string) => lists.named(name)
+  switch (command.type) {
+    case 'setInput':
+    case 'setArrayFormula': {
+      const { sheet, row, col, input } = command.payload
+      return typed(at(sheet), row, col, input)
+    }
+    case 'clearContents': {
+      const { sheet, range } = command.payload
+      const tab = at(sheet)
+      if (!tab) return []
+      const rows = tab.rows.between(range.r1 - 1, range.r2 - 1)
+      const cols = tab.cols.between(range.c1 - 1, range.c2 - 1)
+      return [{ op: 'clear', sheet: tab.id, rows, cols }]
+    }
+    case 'setRangeStyle': {
+      const { sheet, range, style } = command.payload
+      const tab = at(sheet)
+      const [row, col] = [tab?.rows.at(range.r1 - 1), tab?.cols.at(range.c1 - 1)]
+      const numFmt = style.num_fmt
+      if (!tab || !row || !col || typeof numFmt !== 'string') return []
+      return [{ op: 'numFmt', sheet: tab.id, row, col, numFmt }]
+    }
+    case 'addSheet': {
+      const { name } = command.payload
+      const sheet = `new:${++newTabs}`
+      if (!name) return []
+      return [{ op: 'tab', do: 'add', sheet, name, before: null, mayRename: true }]
+    }
+    case 'duplicateSheet': {
+      const { sheet: source, name } = command.payload
+      const from = at(source)
+      const tabs = lists.live()
+      const next = tabs[tabs.findIndex((tab) => tab === from) + 1]
+      if (!from || !name) return []
+      const copy = { sheet: `new:${++newTabs}`, from: from.id, name, before: next?.id ?? null }
+      return [{ op: 'tab', do: 'duplicate', ...copy, mayRename: true }]
+    }
+    case 'renameSheet': {
+      const tab = at(command.payload.sheet)
+      const { name } = command.payload
+      return tab ? [{ op: 'tab', do: 'rename', sheet: tab.id, name }] : []
+    }
+    case 'deleteSheet': {
+      const tab = at(command.payload.sheet)
+      return tab ? [{ op: 'tab', do: 'delete', sheet: tab.id }] : []
+    }
+    case 'moveSheet': {
+      const tab = at(command.payload.sheet)
+      const others = lists.live().filter((other) => other !== tab)
+      const before = others[command.payload.index]?.id ?? null
+      return tab ? [{ op: 'tab', do: 'move', sheet: tab.id, before }] : []
+    }
+    default:
+      return []
+  }
+}
+
+function typed(tab: Tab | undefined, row: number, col: number, text: string): PageEdit[] {
+  const [r, c] = [tab?.rows.at(row - 1), tab?.cols.at(col - 1)]
+  if (!tab || !r || !c) return []
+  return [{ op: 'set', sheet: tab.id, cells: [{ row: r, col: c, text }] }]
+}
+
+export function joined(edits: readonly PageEdit[]): PageEdit[] {
+  const out: PageEdit[] = []
+  for (const edit of edits) {
+    const last = out.at(-1)
+    if (edit.op === 'set' && last?.op === 'set' && last.sheet === edit.sheet)
+      last.cells.push(...edit.cells)
+    else out.push(edit)
+  }
+  return out
+}

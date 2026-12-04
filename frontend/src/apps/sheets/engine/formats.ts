@@ -27,6 +27,14 @@ function _entries(cells: Record<string, Format>, pred: (p: CellPos) => boolean):
     .filter((e): e is FormatEntry => !!e.p && pred(e.p))
 }
 
+export interface FormatWrite {
+  sheet: string
+  layer: keyof FormatSheet
+  key: string
+  was: Format | undefined
+  now: Format | undefined
+}
+
 function isFormat(value: unknown): value is Format {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
@@ -47,6 +55,30 @@ function _look({ hyperlink: _link, ...look }: Format): Format {
 
 export function createFormatsEngine() {
   const store: FormatsSnapshot = {}
+  let written: Map<string, Omit<FormatWrite, 'now'>> | null = null
+
+  function _held(sheet: string, layer: keyof FormatSheet, key: string): Format | undefined {
+    const layers = store[sheet]
+    return layer === 'cells' ? layers?.cells[key] : layers?.[layer][Number(key)]
+  }
+
+  function _note(sheet: string, layer: keyof FormatSheet, key: string) {
+    const id = `${layer}|${key}|${sheet}`
+    if (written && !written.has(id))
+      written.set(id, { sheet, layer, key, was: _held(sheet, layer, key) })
+  }
+
+  function trackWrites() {
+    written = new Map()
+    return (): FormatWrite[] => {
+      const writes = [...(written?.values() ?? [])]
+      written = new Map()
+      return writes.map((write) => ({
+        ...write,
+        now: _held(write.sheet, write.layer, write.key),
+      }))
+    }
+  }
 
   function ensure(sheet: string): FormatSheet {
     if (!store[sheet]) store[sheet] = { cells: {}, cols: {}, rows: {} }
@@ -85,6 +117,7 @@ export function createFormatsEngine() {
   }
 
   function set(id: string, format: Format, sheet = 'Sheet1') {
+    _note(sheet, 'cells', id)
     ensure(sheet).cells[id] = { ..._cell(id, sheet), ...format }
   }
 
@@ -93,6 +126,7 @@ export function createFormatsEngine() {
   }
 
   function clear(id: string, sheet = 'Sheet1') {
+    _note(sheet, 'cells', id)
     if (store[sheet]?.cells) delete store[sheet].cells[id]
   }
 
@@ -113,18 +147,22 @@ export function createFormatsEngine() {
   }
 
   function setCol(c: number, format: Format, sheet = 'Sheet1') {
+    _note(sheet, 'cols', String(c))
     ensure(sheet).cols[c] = { ..._col(c, sheet), ...format }
   }
   function setRow(r: number, format: Format, sheet = 'Sheet1') {
+    _note(sheet, 'rows', String(r))
     ensure(sheet).rows[r] = { ..._row(r, sheet), ...format }
   }
 
   function replaceCol(c: number, format: Format | null | undefined, sheet = 'Sheet1') {
+    _note(sheet, 'cols', String(c))
     const cols = ensure(sheet).cols
     if (format && Object.keys(format).length) cols[c] = { ...format }
     else delete cols[c]
   }
   function replaceRow(r: number, format: Format | null | undefined, sheet = 'Sheet1') {
+    _note(sheet, 'rows', String(r))
     const rows = ensure(sheet).rows
     if (format && Object.keys(format).length) rows[r] = { ...format }
     else delete rows[r]
@@ -194,19 +232,19 @@ export function createFormatsEngine() {
   function clearColumns(cols: readonly number[], sheet = 'Sheet1') {
     const s = store[sheet]
     if (!s) return
-    for (const c of cols) delete s.cols[c]
+    for (const c of cols) replaceCol(c, null, sheet)
     const inCols = new Set(cols)
-    for (const { id } of _entries(s.cells, (p) => inCols.has(p.col))) delete s.cells[id]
+    for (const { id } of _entries(s.cells, (p) => inCols.has(p.col))) clear(id, sheet)
     for (const [r, fmt] of Object.entries(s.rows)) {
       const plain = _plain(Object.keys(fmt))
-      if (!_empty(plain)) for (const c of cols) s.cells[cellId(Number(r), c)] = { ...plain }
+      if (!_empty(plain)) for (const c of cols) set(cellId(Number(r), c), plain, sheet)
     }
   }
   function clearRows(rows: readonly number[], sheet = 'Sheet1') {
     const s = store[sheet]
     if (!s) return
     const inRows = new Set(rows)
-    for (const { id } of _entries(s.cells, (p) => inRows.has(p.row))) delete s.cells[id]
+    for (const { id } of _entries(s.cells, (p) => inRows.has(p.row))) clear(id, sheet)
     const plain = _plain(colKeys(sheet))
     for (const r of rows) replaceRow(r, plain, sheet)
   }
@@ -349,6 +387,10 @@ export function createFormatsEngine() {
     return deepClone(store)
   }
 
+  function load(sheet: string, formats: FormatSheet) {
+    store[sheet] = formats
+  }
+
   function restore(snap: Record<string, unknown> | null | undefined) {
     for (const k of Object.keys(store)) delete store[k]
     for (const [name, v] of Object.entries(snap || {})) {
@@ -430,6 +472,8 @@ export function createFormatsEngine() {
     deleteSheet,
     reorderSheets,
     snapshot,
+    load,
+    trackWrites,
     restore,
   }
 }

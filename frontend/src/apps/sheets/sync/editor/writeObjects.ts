@@ -91,7 +91,7 @@ export function writeObjects(stores: GlueStores, lists: Lists, states: readonly 
     })),
   }))
   perTab(stores.sortFilter, (objects, { tab }) => filterOf(objects.placed('filter')[0], tab))
-  perTab(stores.hiddenGridlines, (objects) => (objects.setting('gridlines') ? true : null))
+  perTab<boolean>(stores.hiddenGridlines, (objects) => (objects.setting('gridlines') ? true : null))
   perTab(stores.tabColors, (objects) => {
     const color = objects.setting('tabColor')?.color
     return typeof color === 'string' ? color : null
