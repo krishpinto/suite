@@ -1,0 +1,850 @@
+import type { SavedCopy } from '../copy'
+import type { Run } from '../ids'
+import { fromIds } from '../refs'
+import type { Step } from '../steps'
+import type { SharedWorkbook } from '../workbook'
+import {
+  gzip,
+  openDevice,
+  randomHex,
+  type CopyPlace,
+  type Device,
+  type Leftover,
+  type ListsAt,
+} from './device'
+import { textsIn } from './edits'
+import { isWrite, waitsForServer, type SavedChange } from './forms'
+import { holdLock, type HeldLock } from './locks'
+import {
+  APPLY_VERSION,
+  ask,
+  browserNumber,
+  changesAfter,
+  downloadCopy,
+  isSavedChange,
+  loadCopies,
+  pullAfter,
+  readOpening,
+  readReply,
+  reasonOf,
+  SyncRefusal,
+  type Opening,
+  type Reply,
+} from './opening'
+import { refusalKind, REOPENS, troubleOf } from './refusals'
+import {
+  actionOf,
+  Replica,
+  type Made,
+  type PushedChange,
+  type Sender,
+  type Told,
+  type Unsent,
+} from './replica'
+import type {
+  CellArea,
+  CopiedCells,
+  Edit,
+  EditResult,
+  KeptEdits,
+  LiveEvent,
+  Notice,
+  NoticeKind,
+  OpenSheet,
+  RoomKeys,
+  SessionEvents,
+  SessionHost,
+  SessionStatus,
+  SheetSession,
+  SheetUpdate,
+  Trouble,
+} from './types'
+
+const CELLS_MAX = 1_000_000
+const SLICE_MS = 50
+const RECALCULATE_MS = 1000
+const POLL_MS = 5000
+const HOLE_MS = 500
+const RETRY_MS = 1000
+const RETRY_SPREAD_MS = 29_000
+const GZIP_CHARS = 64 * 1024
+const KEEPALIVE_BYTES = 60_000
+const ROOM_REFRESH_SHARE = 0.8
+const MS_PER_S = 1000
+
+const RECOVERABLE = new Set<Trouble>(['offline', 'signed-out', 'locked'])
+const LAYOUT_EDITS = new Set<Edit['op']>([
+  'insert',
+  'delete',
+  'move',
+  'tab',
+  'sort',
+  'load',
+  'name',
+])
+const KEPT: Partial<Record<NoticeKind, KeptEdits['reason']>> = {
+  'too-old': 'too-old',
+  refused: 'refused',
+  'too-large': 'refused',
+}
+
+const changesValues = (steps: readonly Step[]) =>
+  steps.some(({ op }) => op !== 'format' && op !== 'size' && op !== 'put')
+
+function filledCells({ chunks }: SavedCopy): number {
+  let count = 0
+  for (const { rows } of Object.values(chunks))
+    for (const [, texts] of rows) for (const text of texts) if (typeof text !== 'number') count++
+  return count
+}
+
+const placeOf = ({ lineage, epoch, apply, canWrite }: Opening): CopyPlace => ({
+  lineage,
+  epoch,
+  apply,
+  canWrite,
+})
+
+interface Start {
+  host: SessionHost
+  device: Device | null
+  own: Sender
+  opening: Opening
+  copies: Map<number, SavedCopy>
+  isOffline: boolean
+}
+
+async function openedOffline(device: Device | null, error: unknown): Promise<Opening> {
+  const held = error instanceof SyncRefusal ? null : await device?.copy().catch(() => null)
+  if (!held) throw error
+  const head = held.changes.at(-1)?.rev ?? held.copy.head.rev
+  return { ...held, head, rooms: null }
+}
+
+export const openSheet: OpenSheet = async (host) => {
+  const device = await openDevice(host.user, host.node)
+  const own: Sender = { sid: randomHex(), browser: null }
+  const copies = new Map<number, SavedCopy>()
+  let opening: Opening | 'old'
+  let isOffline = false
+  try {
+    opening = await readOpening(host)
+  } catch (error) {
+    if (error instanceof SyncRefusal && error.isLost) await device?.forgetCopy().catch(() => {})
+    opening = await openedOffline(device, error)
+    isOffline = true
+  }
+  if (opening === 'old') return { state: 'old' }
+  if (opening.canWrite && !isOffline) {
+    const browser = await browserNumber(host, own)
+    if (typeof browser === 'number') own.browser = browser
+    else if (troubleOf(browser, 'lost-edit') === 'lost-edit') opening.canWrite = false
+    else throw new SyncRefusal(browser.status, reasonOf(browser))
+  }
+  if (!isOffline) await loadCopies(host, opening.changes, copies)
+  const session = new Session({ host, device, own, opening, copies, isOffline })
+  await session.start()
+  return { state: 'open', session }
+}
+
+export class Session implements SheetSession {
+  replica: Replica
+  private readonly host: SessionHost
+  private readonly device: Device | null
+  private readonly copies: Map<number, SavedCopy>
+  private readonly listeners = new Set<SessionEvents>()
+  private readonly locks: HeldLock[] = []
+  private readonly closing = new AbortController()
+  private readonly stored = new Map<string, Pick<Unsent, 'from' | 'seq'>>()
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private own: Sender
+  private place: CopyPlace
+  private trouble: Trouble | null = null
+  private head: number
+  private isReachable: boolean
+  private isOpenedOffline: boolean
+  private isJoined = false
+  private isKept: boolean
+  private mustPull = false
+  private isOneByOne = false
+  private isActing = false
+  private isStale = false
+  private retryAt = 0
+  private failedRev = -1
+  private recalculatedAt = 0
+  private textsRev = -1
+  private pushing: Promise<void> | null = null
+  private pulling: Promise<void> | null = null
+  private reopening: Promise<void> | null = null
+  private clipboard: { area: CellArea; isCut: boolean } | null = null
+  private lastStatus = ''
+
+  constructor({ host, device, own, opening, copies, isOffline }: Start) {
+    this.host = host
+    this.device = device
+    this.own = own
+    this.copies = copies
+    this.isKept = device !== null
+    this.isReachable = !isOffline
+    this.isOpenedOffline = isOffline
+    this.place = placeOf(opening)
+    this.head = opening.head
+    this.replica = this.newReplica(opening.copy)
+    if (opening.apply !== APPLY_VERSION) this.trouble = 'new-version'
+    if (filledCells(opening.copy) > CELLS_MAX) this.trouble = 'too-many-cells'
+    this.replica.receive(opening.changes)
+    this.recalculate()
+    if (!isOffline) this.keepCopy(opening)
+    this.join(opening.rooms)
+  }
+
+  private newReplica(copy: SavedCopy, badRev?: number): Replica {
+    const options = {
+      copy,
+      copies: this.copies,
+      apply: APPLY_VERSION,
+      own: this.own,
+      tell: (told: Told) => this.tell(told),
+      updated: (update: SheetUpdate) => this.updated(update),
+    }
+    return new Replica(badRev === undefined ? options : { ...options, badRev })
+  }
+
+  async start(): Promise<void> {
+    const lock = await holdLock(this.lockName(this.own))
+    if (lock) this.locks.push(lock)
+    await this.takeLeftovers()
+    this.poll()
+    this.afterChange()
+  }
+
+  get workbook(): SharedWorkbook {
+    return this.replica.workbook
+  }
+
+  get status(): SessionStatus {
+    const { replica, trouble } = this
+    const isLost = trouble !== null && !RECOVERABLE.has(trouble)
+    const canEdit = this.place.canWrite && !isLost && (this.isReachable || this.isKept)
+    const unsent = replica.finished.length
+    const saving = this.pushing ? 'saving' : 'unsent'
+    return {
+      canEdit,
+      canChangeLayout: canEdit && this.isReachable && this.own.browser !== null,
+      unsent,
+      saving: unsent ? saving : 'saved',
+      isBehind: replica.isBehind || replica.knownRev < this.head,
+      isKeptOnDevice: this.isKept,
+      isOpenedOffline: this.isOpenedOffline,
+      canUndo: replica.canUndo,
+      canRedo: replica.canRedo,
+      trouble: trouble ?? (this.isReachable ? null : 'offline'),
+    }
+  }
+
+  listen(events: SessionEvents): () => void {
+    this.listeners.add(events)
+    return () => this.listeners.delete(events)
+  }
+
+  newIds(count: number): Run | null {
+    return this.replica.newIds(count)
+  }
+
+  edit(edits: Edit | readonly Edit[], memo?: unknown): EditResult {
+    const list: readonly Edit[] = 'op' in edits ? [edits] : edits
+    const refused = this.refusal(list.some(({ op }) => LAYOUT_EDITS.has(op)))
+    return refused ?? this.act(() => this.replica.edit(list, memo))
+  }
+
+  begin(): void {
+    this.replica.begin()
+  }
+
+  finish(memo?: unknown): EditResult {
+    return this.act(() => this.replica.finish(memo))
+  }
+
+  cancel(): void {
+    this.act(() => this.replica.cancel())
+  }
+
+  undo(): EditResult {
+    return this.again('undo')
+  }
+
+  redo(): EditResult {
+    return this.again('redo')
+  }
+
+  private again(kind: 'undo' | 'redo'): EditResult {
+    const refused = this.refusal(this.replica.next(kind).some(waitsForServer))
+    return refused ?? this.act(() => this.replica[kind]())
+  }
+
+  private refusal(isLayout: boolean): EditResult | null {
+    const { canEdit, canChangeLayout } = this.status
+    if (canEdit && (!isLayout || canChangeLayout)) return null
+    const kind = canEdit ? 'needs-internet' : 'read-only'
+    return { state: 'refused', notice: { kind, action: '', cells: [] } }
+  }
+
+  private act(work: () => Made): EditResult {
+    this.isActing = true
+    const made = work()
+    this.isActing = false
+    if (this.isStale) this.recalculate()
+    this.afterChange()
+    if (made.state === 'nothing') return made
+    const { memo } = made.unsent
+    return memo === undefined ? { state: made.state } : { state: made.state, memo }
+  }
+
+  private afterChange(): void {
+    if (this.closing.signal.aborted) return
+    this.storeUnsent()
+    this.send()
+    this.tellStatus()
+  }
+
+  copy(area: CellArea, isCut = false): void {
+    this.clipboard = { area, isCut }
+  }
+
+  copied(): CopiedCells | null {
+    const texts = this.clipboard && textsIn(this.clipboard.area, this.workbook)
+    return this.clipboard && texts && { ...this.clipboard, texts }
+  }
+
+  private each(tell: (events: SessionEvents) => void): void {
+    for (const events of this.listeners) tell(events)
+  }
+
+  private tellStatus(): void {
+    const { status } = this
+    const text = JSON.stringify(status)
+    if (text === this.lastStatus) return
+    this.lastStatus = text
+    this.each((events) => events.statusChanged?.(status))
+  }
+
+  private tell({ kind, action, cells, unsent }: Told): void {
+    const reason = KEPT[kind]
+    if (unsent && reason) this.setAside([unsent], reason)
+    const notice: Notice = { kind, action, cells }
+    this.each((events) => events.noticed?.(notice))
+  }
+
+  private setAside(unsent: readonly Unsent[], reason: KeptEdits['reason']): void {
+    const { lists } = this.workbook
+    const cells: KeptEdits['cells'] = []
+    const objects: KeptEdits['objects'] = []
+    for (const step of unsent.flatMap(({ form }) => form)) {
+      if (step.op === 'put' && step.sheet !== null && step.value)
+        objects.push([step.id, step.type, step.value])
+      if (!isWrite(step)) continue
+      const tab = lists.all().find(({ id }) => id === step.sheet)
+      for (const { r, c, text } of step.cells) {
+        const [row, col] = [tab?.rows.find(r)?.slot ?? 0, tab?.cols.find(c)?.slot ?? 0]
+        cells.push({ tab: tab?.name ?? '', row, col, text: fromIds(text, step.sheet, lists) })
+      }
+    }
+    if (!cells.length && !objects.length) return
+    this.onDevice((device) => device.keep({ at: Date.now(), reason, cells, objects }))
+  }
+
+  private updated(update: SheetUpdate): void {
+    if (changesValues(update.steps)) this.isStale = true
+    if (this.isActing && this.isStale) this.recalculate()
+    this.each((events) => events.updated?.(update))
+  }
+
+  private recalculate(): void {
+    this.isStale = false
+    this.replica.evaluate()
+    this.recalculatedAt = Date.now()
+  }
+
+  private recalculateSoon(): void {
+    if (!this.isStale) return
+    const wait = this.status.isBehind ? this.recalculatedAt + RECALCULATE_MS - Date.now() : 0
+    this.later('recalculate', Math.max(0, wait), () => {
+      if (!this.isStale) return
+      this.recalculate()
+      this.each((events) => events.recalculated?.())
+    })
+  }
+
+  private later(name: string, ms: number, work: () => void): void {
+    if (this.timers.has(name) || this.closing.signal.aborted) return
+    const run = () => {
+      this.timers.delete(name)
+      work()
+    }
+    this.timers.set(name, setTimeout(run, ms))
+  }
+
+  private stopTimer(name: string): void {
+    clearTimeout(this.timers.get(name))
+    this.timers.delete(name)
+  }
+
+  private onDevice(work: (device: Device) => Promise<void>): void {
+    if (!this.device) return
+    const settled = (isKept: boolean) => {
+      if (this.isKept === isKept) return
+      this.isKept = isKept
+      this.tellStatus()
+    }
+    work(this.device).then(
+      () => settled(true),
+      () => settled(false),
+    )
+  }
+
+  private keepCopy({ copy, changes }: Opening): void {
+    this.onDevice((device) => device.keepCopy(this.place, copy, changes))
+  }
+
+  private storeUnsent(): void {
+    const { replica } = this
+    const { lineage } = this.place
+    const now = new Map(replica.finished.map((unsent) => [actionOf(unsent), unsent]))
+    let held: ListsAt | null = null
+    const at = () => (held ??= { rev: replica.rev, lists: replica.lists })
+    for (const [action, unsent] of now) {
+      if (this.stored.has(action)) continue
+      this.stored.set(action, unsent)
+      this.onDevice((device) => device.keepUnsent(unsent.from, lineage, unsent, at()))
+    }
+    for (const [action, { from, seq }] of this.stored) {
+      if (now.has(action)) continue
+      this.stored.delete(action)
+      this.onDevice((device) => device.dropUnsent(from, seq))
+    }
+    const { landedTexts } = replica
+    const last = landedTexts.at(-1)?.rev ?? this.textsRev
+    if (last === this.textsRev) return
+    this.textsRev = last
+    this.onDevice((device) => device.keepTexts(this.own, lineage, at(), landedTexts))
+  }
+
+  private canSend(): boolean {
+    if (this.trouble !== null || this.pushing || this.reopening || this.own.browser === null)
+      return false
+    return this.isReachable && !this.mustPull && Date.now() >= this.retryAt
+  }
+
+  private send(keepalive = false): void {
+    if (!this.canSend()) return
+    const push = this.replica.nextPush(this.isOneByOne ? 1 : undefined)
+    this.storeUnsent()
+    if (!push) return
+    this.pushing = this.push(push.from, push.changes, keepalive)
+      .catch(() => this.unreachable())
+      .finally(() => {
+        this.pushing = null
+        this.afterChange()
+      })
+  }
+
+  private async push(from: Sender, changes: PushedChange[], keepalive: boolean): Promise<void> {
+    const { lineage, epoch } = this.place
+    const push = { lineage, epoch, apply: APPLY_VERSION, session: from.browser, changes }
+    const text = JSON.stringify(push)
+    const body = text.length > GZIP_CHARS ? await gzip(text) : new TextEncoder().encode(text)
+    const isSmall = keepalive && body.byteLength < KEEPALIVE_BYTES
+    const answer = await this.host.request({ address: 'push', body, keepalive: isSmall })
+    if (!this.closing.signal.aborted) this.settle(readReply(answer), from, changes)
+  }
+
+  private settle(reply: Reply, from: Sender, changes: PushedChange[]): void {
+    const { answers, head, epoch } = reply.body
+    if (reply.status !== 200 || !Array.isArray(answers) || typeof head !== 'number') {
+      this.refusedWhole(reply, from, changes)
+      return
+    }
+    this.reached()
+    this.isOneByOne = false
+    const reasons = answers.map((answer: { refused?: unknown }) => String(answer.refused))
+    if (epoch !== this.place.epoch || reasons.some((reason) => REOPENS.has(reason))) {
+      this.reopen(reasons.includes('session'))
+      return
+    }
+    if (reasons.includes('version')) {
+      this.setTrouble('new-version')
+      return
+    }
+    const landed: SavedChange[] = []
+    for (const [i, { rev, saved, refused }] of answers.entries()) {
+      const sent = changes[i]
+      const unsent = sent && this.replica.find(from, sent.seq)
+      if (!sent || !unsent) continue
+      if (typeof rev === 'number' && from.browser !== null)
+        landed.push({ rev, session: from.browser, seq: sent.seq, change: sent.change })
+      else if (saved) this.replica.saved(from, sent.seq)
+      else this.replica.refused(from, sent.seq, refusalKind(String(refused), unsent))
+    }
+    this.head = Math.max(this.head, head)
+    this.replica.needRev = Math.max(this.replica.needRev, head)
+    this.receive(landed.filter(({ rev }) => rev > this.replica.rev))
+    if (this.replica.knownRev < head)
+      this.later('pull', this.isJoined ? HOLE_MS : 0, () => this.pull())
+  }
+
+  private refusedWhole(reply: Reply, from: Sender, changes: PushedChange[]): void {
+    const trouble = troubleOf(reply, 'lost-edit')
+    if (trouble) {
+      this.setTrouble(trouble)
+      return
+    }
+    const [only] = changes
+    const isWrong = reply.status === 413 || reply.status === 400
+    this.isOneByOne = isWrong && changes.length > 1
+    if (isWrong && only && changes.length === 1)
+      this.replica.refused(from, only.seq, reply.status === 413 ? 'too-large' : 'refused')
+    if (isWrong) return
+    const { retry_ms: retryMs } = reply.body
+    this.retryIn(typeof retryMs === 'number' ? retryMs : RETRY_MS)
+  }
+
+  private retryIn(ms: number): void {
+    this.retryAt = Date.now() + ms
+    this.stopTimer('retry')
+    this.later('retry', ms, () => {
+      if (this.mustPull) this.pull()
+      else this.afterChange()
+    })
+  }
+
+  private setTrouble(trouble: Trouble | null): void {
+    if (trouble === this.trouble) return
+    this.trouble = trouble
+    if (trouble === 'lost-edit' || trouble === 'lost-read') this.loseUnsent()
+    if (trouble === 'lost-read') this.onDevice((device) => device.forgetCopy())
+    this.tellStatus()
+  }
+
+  private loseUnsent(): void {
+    this.place = { ...this.place, canWrite: false }
+    const unsent = this.replica.finished
+    this.setAside(unsent, 'lost-edit')
+    for (const { from, seq } of unsent) this.replica.saved(from, seq)
+    this.storeUnsent()
+  }
+
+  private reached(): void {
+    this.isReachable = true
+    if (this.trouble && RECOVERABLE.has(this.trouble)) this.trouble = null
+  }
+
+  private unreachable(): void {
+    this.isReachable = false
+    this.mustPull = true
+    this.retryIn(RETRY_MS + Math.random() * RETRY_SPREAD_MS)
+    this.tellStatus()
+  }
+
+  private pull(): void {
+    if (this.closing.signal.aborted || this.reopening) return
+    this.pulling ??= this.pullChanges()
+      .catch((error: unknown) => this.pullFailed(error))
+      .finally(() => {
+        this.pulling = null
+        this.afterChange()
+      })
+  }
+
+  private pullFailed(error: unknown): void {
+    if (!(error instanceof SyncRefusal)) {
+      this.unreachable()
+      return
+    }
+    const { status, reason } = error
+    const trouble = troubleOf({ status, body: { collab: reason } }, 'lost-read')
+    if (trouble) this.setTrouble(trouble)
+  }
+
+  private async pullChanges(): Promise<void> {
+    const pulled = await pullAfter(this.host, this.replica.knownRev)
+    if (this.closing.signal.aborted || this.reopening) return
+    this.reached()
+    if (pulled === 'rebuild') {
+      this.reopen()
+      return
+    }
+    const { lineage, epoch, apply, head, rooms, changes } = pulled
+    if (lineage !== this.place.lineage || epoch !== this.place.epoch) {
+      this.reopen()
+      return
+    }
+    this.join(rooms)
+    this.head = Math.max(this.head, head)
+    if (apply !== APPLY_VERSION) this.setTrouble('new-version')
+    this.receive(changes)
+    if (changes.length && this.replica.knownRev < head) {
+      await this.pullChanges()
+      return
+    }
+    if (this.own.browser === null && this.place.canWrite) await this.getNumber()
+    this.mustPull = false
+    this.isOpenedOffline = false
+    this.replica.needRev = Math.max(this.replica.needRev, head)
+  }
+
+  private async getNumber(): Promise<void> {
+    const browser = await browserNumber(this.host, this.own)
+    if (typeof browser !== 'number') {
+      const trouble = troubleOf(browser, 'lost-edit')
+      if (trouble) this.setTrouble(trouble)
+      return
+    }
+    this.own.browser = browser
+    this.onDevice((device) => device.keepSender(this.own, this.place.lineage))
+    await this.takeLeftovers()
+  }
+
+  private poll(): void {
+    this.later('poll', POLL_MS, () => {
+      const isBehind = this.replica.knownRev < this.head
+      if (!this.isJoined || isBehind) this.pull()
+      this.poll()
+    })
+  }
+
+  private join(rooms: RoomKeys | null): void {
+    if (!rooms) return
+    const endsIn = (rooms.epoch + 1) * rooms.epoch_seconds - rooms.server_time
+    const spread = Math.random() * ROOM_REFRESH_SHARE * rooms.epoch_seconds
+    this.stopTimer('rooms')
+    this.later('rooms', Math.max(0, endsIn + spread) * MS_PER_S, () => this.pull())
+    this.host.joinRooms(rooms)
+  }
+
+  heard(event: LiveEvent): void {
+    if (event.kind === 'changes') {
+      this.heardChanges(event.message)
+      return
+    }
+    if (event.kind === 'joined' || event.kind === 'left') this.isJoined = event.kind === 'joined'
+    if (event.kind === 'offline') {
+      this.isReachable = false
+      this.mustPull = true
+    } else if (event.kind !== 'left') {
+      this.retryAt = 0
+      this.pull()
+    }
+    this.tellStatus()
+  }
+
+  private heardChanges(message: unknown): void {
+    if (!message || typeof message !== 'object' || this.reopening) return
+    if (!('lineage' in message && 'epoch' in message && 'head' in message)) return
+    const { lineage, epoch, head } = message
+    if (lineage !== this.place.lineage || typeof head !== 'number') return
+    if (epoch !== this.place.epoch) {
+      this.reopen()
+      return
+    }
+    this.head = Math.max(this.head, head)
+    const heard: unknown[] =
+      'changes' in message && Array.isArray(message.changes) ? message.changes : []
+    this.receive(heard.filter(isSavedChange))
+    if (this.replica.knownRev < this.head)
+      this.later('pull', heard.length ? HOLE_MS : Math.random() * HOLE_MS, () => this.pull())
+  }
+
+  private receive(changes: readonly SavedChange[]): void {
+    if (changes.length) this.onDevice((device) => device.keepChanges(this.place, changes))
+    this.apply(changes)
+  }
+
+  private apply(changes: readonly SavedChange[] = []): void {
+    const { replica } = this
+    const started = Date.now()
+    const hasMore = replica.receive(changes, () => Date.now() - started > SLICE_MS)
+    if (replica.isOutdated) this.setTrouble('new-version')
+    if (replica.hasFailed) {
+      this.reopen()
+      return
+    }
+    const { missingCopy } = replica
+    if (missingCopy !== null) this.getCopy(missingCopy)
+    if (hasMore) this.later('apply', 0, () => this.apply())
+    this.recalculateSoon()
+    this.afterChange()
+  }
+
+  private getCopy(rev: number): void {
+    downloadCopy(this.host, rev).then(
+      (copy) => {
+        this.copies.set(rev, copy)
+        if (!this.closing.signal.aborted) this.apply()
+      },
+      () => this.later('apply', RETRY_MS, () => this.apply()),
+    )
+  }
+
+  private reopen(isNewSender = false): void {
+    if (this.closing.signal.aborted) return
+    this.reopening ??= this.openAgain(isNewSender)
+      .catch((error: unknown) => {
+        this.pullFailed(error)
+        this.later('reopen', RETRY_MS, () => this.reopen(isNewSender))
+      })
+      .finally(() => {
+        this.reopening = null
+        this.afterChange()
+      })
+  }
+
+  private async openAgain(isNewSender: boolean): Promise<void> {
+    const opening = await readOpening(this.host)
+    if (opening === 'old') {
+      this.setTrouble('moved')
+      return
+    }
+    const since = await this.missedIn(opening)
+    await loadCopies(this.host, [...opening.changes, ...(since ?? [])], this.copies)
+    if (isNewSender) {
+      const own = { sid: randomHex(), browser: null }
+      const browser = await browserNumber(this.host, own)
+      if (typeof browser !== 'number') throw new SyncRefusal(browser.status, reasonOf(browser))
+      this.own = { ...own, browser }
+    }
+    if (this.closing.signal.aborted) return
+    this.replaceReplica(opening, since)
+    if (isNewSender) this.replica.restart()
+    this.join(opening.rooms)
+    this.reached()
+    this.mustPull = false
+  }
+
+  private async missedIn({ lineage, copy, changes, head }: Opening): Promise<SavedChange[] | null> {
+    if (lineage !== this.place.lineage) return null
+    const { rev } = this.replica
+    return rev >= copy.head.rev ? changes : changesAfter(this.host, rev, head)
+  }
+
+  private replaceReplica(opening: Opening, since: SavedChange[] | null): void {
+    const old = this.replica
+    const badRev = old.hasFailed && this.failedRev === old.rev ? old.rev + 1 : undefined
+    if (old.hasFailed) this.failedRev = old.rev
+    const saved = old.save()
+    this.place = placeOf(opening)
+    this.head = opening.head
+    this.replica = this.newReplica(opening.copy, badRev)
+    if (old.sender === this.own) this.replica.continueFrom(old)
+    this.replica.receive(opening.changes)
+    this.replica.adopt(saved, since?.filter(({ rev }) => rev > saved.rev) ?? null)
+    old.free()
+    this.recalculate()
+    this.keepCopy(opening)
+    this.each((events) => events.reopened?.())
+  }
+
+  private lockName({ sid }: Sender): string {
+    return `sheets-sync:${this.host.node}:${sid}`
+  }
+
+  private async takeLeftovers(): Promise<void> {
+    if (!this.device || !this.place.canWrite) return
+    const leftovers = await this.device.leftovers().catch(() => [])
+    const others = leftovers
+      .filter(({ from }) => !this.replica.knows(from))
+      .sort((a, b) => (a.from.browser ?? Infinity) - (b.from.browser ?? Infinity))
+    for (const leftover of others) {
+      const lock = await holdLock(this.lockName(leftover.from))
+      if (lock) await this.take(leftover, lock)
+      else void this.takeWhenLeft(leftover.from)
+    }
+  }
+
+  private async takeWhenLeft(from: Sender): Promise<void> {
+    const lock = await holdLock(this.lockName(from), this.closing.signal)
+    if (!lock) return
+    const leftovers = (await this.device?.leftovers().catch(() => [])) ?? []
+    const leftover = leftovers.find((one) => one.from.sid === from.sid)
+    if (leftover && !this.closing.signal.aborted && !this.replica.knows(from))
+      await this.take(leftover, lock)
+    else lock.release()
+  }
+
+  private async take(leftover: Leftover, lock: HeldLock): Promise<void> {
+    const { from, lineage, work } = leftover
+    try {
+      const isSame = lineage === this.place.lineage
+      if (from.browser === null && isSame && this.isReachable) {
+        const browser = await browserNumber(this.host, from)
+        if (typeof browser === 'number') from.browser = browser
+      }
+      const since = isSame ? await this.changesSince(work.rev) : null
+      if (since === 'later' || this.closing.signal.aborted) {
+        lock.release()
+        return
+      }
+      this.locks.push(lock)
+      for (const { unsent } of work.unsent) this.stored.set(actionOf(unsent), unsent)
+      this.replica.adopt(work, since, from)
+    } catch {
+      lock.release()
+      return
+    }
+    this.recalculate()
+    this.storeUnsent()
+    this.onDevice((device) => device.release(from))
+    this.each((events) => events.reopened?.())
+    this.afterChange()
+  }
+
+  private async changesSince(rev: number): Promise<SavedChange[] | null | 'later'> {
+    if (!this.isReachable) {
+      const held = await this.device?.copy()
+      const isCovered = held && held.copy.head.rev <= rev
+      return isCovered ? held.changes.filter((change) => change.rev > rev) : 'later'
+    }
+    for (;;) {
+      const since = await changesAfter(this.host, rev, this.replica.rev)
+      if (since) await loadCopies(this.host, since, this.copies)
+      if (!since || (since.at(-1)?.rev ?? rev) >= this.replica.rev) return since
+    }
+  }
+
+  async accessChanged(): Promise<void> {
+    const reply = await ask(this.host, { address: 'open' }).catch(() => null)
+    if (!reply || this.closing.signal.aborted) return
+    const canWrite = reply.body.can_write === true
+    if (reply.status !== 200) this.setTrouble(troubleOf(reply, 'lost-read') ?? this.trouble)
+    else if (!canWrite && this.place.canWrite) this.setTrouble('lost-edit')
+    else if (canWrite) {
+      this.place = { ...this.place, canWrite }
+      if (this.trouble === 'lost-edit' || this.trouble === 'lost-read') this.setTrouble(null)
+    }
+    this.pull()
+  }
+
+  sendNow(): void {
+    this.retryAt = 0
+    this.send(true)
+  }
+
+  async kept(): Promise<KeptEdits[]> {
+    return (await this.device?.kept().catch(() => [])) ?? []
+  }
+
+  async discardKept(id: string): Promise<void> {
+    await this.device?.discard(id)
+  }
+
+  async close(): Promise<void> {
+    if (this.closing.signal.aborted) return
+    this.act(() => this.replica.finish())
+    this.closing.abort()
+    for (const name of [...this.timers.keys()]) this.stopTimer(name)
+    this.listeners.clear()
+    await this.pushing
+    await this.device?.release(this.own).catch(() => {})
+    for (const lock of this.locks) lock.release()
+    this.replica.free()
+  }
+}
