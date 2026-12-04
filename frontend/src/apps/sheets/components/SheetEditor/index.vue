@@ -1018,6 +1018,10 @@ const collab = useCollabRoom({
   },
   onRemote: (change) => _onRemoteChange(change),
   onReopen: () => emit('reopen'),
+  startEngine: async (port) => {
+    await _startEngine(null, port)
+    return _client()
+  },
   readConversion: () =>
     client.query(
       api.sheets.documents.conversion,

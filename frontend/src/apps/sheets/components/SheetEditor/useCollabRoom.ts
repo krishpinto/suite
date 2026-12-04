@@ -17,7 +17,7 @@ import type { LineChange, SheetSync, SortRequest, SyncStatus } from '../../colla
 import type { GlueStores } from '../../collab/stores'
 import type { TypedInputs } from '../../collab/typed-inputs'
 import { openYjsSync } from '../../collab/yjs-sync'
-import type { WorkbookClient } from '../../core/client'
+import type { WorkbookClient, WorkerPort } from '../../core/client'
 import { dateOrderIn } from '../../core/date-order'
 
 export type SheetConversion = OutputOf<typeof api.sheets.documents.conversion>
@@ -29,6 +29,7 @@ export interface CollabRoomOptions {
   onRemote: (change: RemoteChange) => void
   onReopen: () => void
   readConversion: () => Promise<SheetConversion>
+  startEngine?: (port: WorkerPort) => Promise<WorkbookClient>
   open?: typeof openYjsSync
   retryMs?: number
   commitSoonMs?: number
@@ -37,6 +38,10 @@ export interface CollabRoomOptions {
 const CONVERSION_RETRY_MS = 5000
 const COMMIT_SOON_MS = 2000
 
+function isMoved(error: unknown): boolean {
+  return !!error && typeof error === 'object' && 'reason' in error && error.reason === 'moved'
+}
+
 export function useCollabRoom({
   session,
   getStores,
@@ -44,6 +49,7 @@ export function useCollabRoom({
   onRemote,
   onReopen,
   readConversion,
+  startEngine,
   open = openYjsSync,
   retryMs = CONVERSION_RETRY_MS,
   commitSoonMs = COMMIT_SOON_MS,
@@ -73,7 +79,14 @@ export function useCollabRoom({
 
   async function openNow(client: WorkbookClient): Promise<'live' | 'disabled' | 'unconverted'> {
     const newSheetOrder = dateOrderIn(userTimeZone(suiteSession))
-    const opened = await open({ session, client, stores: getStores(), getSelection, newSheetOrder })
+    const stores = getStores()
+    const opened = await open({ session, client, stores, getSelection, newSheetOrder }).catch(
+      async (error: unknown) => {
+        if (!startEngine || !isMoved(error)) throw error
+        const { openNewSync } = await import('../../sync/editor/start')
+        return openNewSync({ session, stores, getSelection, startEngine })
+      },
+    )
     if (opened.state !== 'live') {
       if (opened.state === 'unconverted') {
         conversion.value = { state: 'pending' }

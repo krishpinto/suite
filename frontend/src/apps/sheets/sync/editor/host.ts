@@ -1,4 +1,5 @@
 import { bytesIn, createWorkerHost } from '../../core/worker'
+import type { SavedCopy } from '../copy'
 import { fromRuns, toRuns, type Run } from '../ids'
 import { Lists } from '../lists'
 import type {
@@ -13,6 +14,7 @@ import type {
 import type { Step, Style } from '../steps'
 import type { FromWorker, PageEdit, Shown, TabShown, ToWorker } from './messages'
 import { readsOf } from './reads'
+import { changesSince, openVersion } from './storedVersion'
 
 type Post = (message: FromWorker, transfer?: Transferable[]) => void
 type TabStep = Edit & { op: 'tab' }
@@ -45,8 +47,13 @@ export class SyncHost {
 
   async handle(message: ToWorker): Promise<void> {
     if (message.kind === 'open') await this.start(message.host)
+    else if (message.kind === 'openVersion') await this.startVersion(message.bytes)
+    else if (message.kind === 'compare') {
+      const now: SavedCopy = JSON.parse(new TextDecoder().decode(message.now))
+      this.post({ kind: 'compared', cells: await changesSince(message.bytes, now) })
+    }
     else if (message.kind === 'answer') this.answered(message.n, message.answer)
-    else if (this.session) await this.use(this.session, message)
+    else if (this.session) await this.run(this.session, message)
   }
 
   private async start(page: Pick<SessionHost, 'node' | 'user' | 'isOnline'>): Promise<void> {
@@ -60,20 +67,29 @@ export class SyncHost {
           this.post({ kind: 'request', n, request })
         }),
       joinRooms: (rooms) => this.post({ kind: 'rooms', rooms }),
-    }).catch((error: unknown) => {
-      const field = (name: string) =>
-        error && typeof error === 'object' ? Reflect.get(error, name) : undefined
-      const [status, reason] = [field('status'), field('reason')]
-      this.post({
-        kind: 'failed',
-        message: error instanceof Error ? error.message : String(error),
-        status: typeof status === 'number' ? status : null,
-        reason: typeof reason === 'string' ? reason : null,
-      })
-    })
+    }).catch((error: unknown) => this.failed(error))
     if (opened?.state === 'old') this.post({ kind: 'old' })
-    if (opened?.state !== 'open') return
-    const { session } = opened
+    if (opened?.state === 'open') this.use(opened.session)
+  }
+
+  private async startVersion(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+    const session = await openVersion(bytes).catch((error: unknown) => this.failed(error))
+    if (session) this.use(session)
+  }
+
+  private failed(error: unknown): void {
+    const field = (name: string) =>
+      error && typeof error === 'object' ? Reflect.get(error, name) : undefined
+    const [status, reason] = [field('status'), field('reason')]
+    this.post({
+      kind: 'failed',
+      message: error instanceof Error ? error.message : String(error),
+      status: typeof status === 'number' ? status : null,
+      reason: typeof reason === 'string' ? reason : null,
+    })
+  }
+
+  private use(session: SheetSession): void {
     this.session = session
     session.listen({
       updated: (update) => this.updated(session, update),
@@ -101,9 +117,9 @@ export class SyncHost {
     this.failures.delete(n)
   }
 
-  private async use(
+  private async run(
     session: SheetSession,
-    message: Exclude<ToWorker, { kind: 'open' | 'answer' }>,
+    message: Exclude<ToWorker, { kind: 'open' | 'openVersion' | 'compare' | 'answer' }>,
   ): Promise<void> {
     switch (message.kind) {
       case 'client': {
@@ -145,6 +161,11 @@ export class SyncHost {
         return session.copy(message.area)
       case 'copied':
         return this.post({ kind: 'copied', copied: session.copied() })
+      case 'contents': {
+        const text = JSON.stringify(session.workbook.save(0))
+        const bytes = new TextEncoder().encode(text)
+        return this.post({ kind: 'contents', bytes }, [bytes.buffer])
+      }
       case 'heard':
         return session.heard(message.event)
       case 'access':
