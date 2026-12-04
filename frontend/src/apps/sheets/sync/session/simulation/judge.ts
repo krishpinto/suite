@@ -342,7 +342,8 @@ export class Judge {
     const changed = this.replaced.get(this.rev) ?? new Map<string, Held>()
     this.replaced.set(this.rev, changed)
     if (old) changed.set(key, old)
-    const earlier = this.undone === undefined ? undefined : this.replaced.get(this.undone)?.get(key)
+    const changes = author.kind === 'edit' ? [] : [...this.replaced.values()].reverse()
+    const earlier = changes.find((change) => change !== changed && change.has(key))?.get(key)
     const isBack = !!earlier && said(earlier.truth) === said(aim.truth)
     const token = isBack ? earlier.token : ++this.tokens
     const held = { truth: aim.truth, rev: this.rev, by: author.who, key: this.key, token }
