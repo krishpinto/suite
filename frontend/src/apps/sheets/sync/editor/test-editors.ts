@@ -4,13 +4,14 @@ import { createWorkbookClient, type WorkbookClient } from '../../core/client'
 import { createSheetValues } from '../../engine/sheet-values'
 import type { SortFilterSnapshot } from '../../engine/sortFilter'
 import { cellId, parseCellId } from '../../utils/cells'
+import type { PageHost } from '../session/page'
 import { openSession } from '../session/session'
 import { TestServer, type Push } from '../session/simulation/server'
 import type { LiveEvent, SyncAnswer, SyncRequest } from '../session/types'
 import { emptyCopy } from '../test-workbook'
 import { SyncHost } from './host'
 import type { FromWorker, ToWorker } from './messages'
-import { openEditorSync, type PageHost, type WorkerLink } from './open'
+import { openEditorSync, type WorkerLink } from './open'
 
 export function allStores() {
   let filters: SortFilterSnapshot = {}
@@ -72,6 +73,8 @@ export class Sheet {
       user,
       request: (request) => this.request(request),
       joinRooms: () => {},
+      presence: { peers: [], ownPid: 1, ownArrival: 1, select() {}, onChange: () => () => {} },
+      close() {},
       listen: (heard) => {
         this.listeners.add(heard)
         heard({ kind: 'joined' })

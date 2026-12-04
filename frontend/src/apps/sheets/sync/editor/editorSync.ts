@@ -2,7 +2,7 @@ import { toast } from 'frappe-ui'
 
 import type { RemoteChange } from '../../collab/glue'
 import type { Banner } from '../../collab/messages'
-import type { readPresence } from '../../collab/presence'
+import { peopleHere, type Person, type readPresence } from '../../collab/presence'
 import type { RestoreNotice } from '../../collab/restore'
 import type { Selection } from '../../collab/selection'
 import type {
@@ -23,7 +23,13 @@ import type { CellPos, Rect } from '../../engine/types'
 import { cellId, parseCellId } from '../../utils/cells'
 import { Lists, type Tab } from '../lists'
 import { noticeText, troubleText } from '../session/notices'
-import type { CellArea, CopiedCells, EditResult, SessionStatus } from '../session/types'
+import type {
+  CellArea,
+  CopiedCells,
+  EditResult,
+  SessionStatus,
+  SheetPresence,
+} from '../session/types'
 import type { CellRange, HeldLine, Style } from '../steps'
 import { commandEdits, joined, lineEdit } from './commands'
 import type { FromWorker, PageEdit, Shown, TabShown, ToWorker } from './messages'
@@ -42,6 +48,7 @@ export interface EditorSyncOptions {
   stores: EditorStores
   getSelection: () => Selection | null
   post: (message: ToWorker) => void
+  presence: SheetPresence
   shown: Shown
   status: SessionStatus
   close: () => void
@@ -134,7 +141,11 @@ export class EditorSync implements SheetSync {
 
   listen(events: SyncEvents): () => void {
     this.events = events
-    return () => (this.events = null)
+    const stopHearing = this.options.presence.onChange(events.people)
+    return () => {
+      stopHearing()
+      this.events = null
+    }
   }
 
   heard(message: FromWorker): void {
@@ -326,12 +337,21 @@ export class EditorSync implements SheetSync {
     this.events?.dateOrder()
   }
 
-  people(): ReturnType<typeof readPresence> {
-    return { users: [], cursors: new Map() }
+  people(me: string, person: (user: string) => Person): ReturnType<typeof readPresence> {
+    return peopleHere(this.options.presence, me, person, ({ selection: held }) => {
+      if (!held) return null
+      const { sheet, row, col, lastRow, lastCol } = held
+      const selection = this.selectionAt({ sheet, range: [row, col, lastRow, lastCol] })
+      return selection && { selection, moveKey: JSON.stringify(held) }
+    })
   }
 
   shareSelection(selection: Selection | null): void {
     this.selected = this.memoOf(selection)
+    const [row, col, lastRow, lastCol] = this.selected?.range ?? []
+    const isWhole = this.selected && row && col && lastRow && lastCol
+    const { sheet = '' } = this.selected ?? {}
+    this.options.presence.select(isWhole ? { sheet, row, col, lastRow, lastCol } : null)
   }
 
   sharedSelection(): Selection | null {

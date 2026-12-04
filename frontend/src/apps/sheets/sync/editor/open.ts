@@ -1,14 +1,10 @@
 import type { Selection } from '../../collab/selection'
 import type { OpenedSync } from '../../collab/sheet-sync'
 import type { WorkbookClient, WorkerPort } from '../../core/client'
-import type { LiveEvent, SessionHost } from '../session/types'
+import type { PageHost } from '../session/page'
 import { EditorSync } from './editorSync'
 import type { FromWorker, ToWorker } from './messages'
 import type { EditorStores } from './storeEdits'
-
-export interface PageHost extends SessionHost {
-  listen(heard: (event: LiveEvent) => void): () => void
-}
 
 export interface WorkerLink {
   post(message: ToWorker, transfer?: Transferable[]): void
@@ -68,19 +64,22 @@ export async function openEditorSync(options: OpenEditorOptions): Promise<Opened
     const { node, user } = host
     link.post({ kind: 'open', host: { node, user } })
   }).catch((error: unknown) => {
+    host.close()
     link.close()
     throw error
   })
   if (opened === 'old') {
+    host.close()
     link.close()
     return 'old'
   }
 
   const client = await startEngine(port)
-  const stopHearing = host.listen((event) => link.post({ kind: 'heard', event }))
+  host.listen((event) => link.post({ kind: 'heard', event }))
   const { shown, status } = opened
   const { post } = link
-  sync = new EditorSync({ client, stores, getSelection, post, shown, status, close: stopHearing })
+  const { presence, close } = host
+  sync = new EditorSync({ client, stores, getSelection, post, presence, shown, status, close })
   for (const message of early) sync.heard(message)
   return { state: 'live', sync }
 }
