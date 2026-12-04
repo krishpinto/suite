@@ -234,5 +234,4 @@ export interface SheetPresence {
   readonly ownArrival: number | null
   select(selection: PeerSelection | null): void
   onChange(listener: () => void): () => void
-  close(): void
 }
