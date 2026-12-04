@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { gunzipSync, gzipSync } from 'node:zlib'
 
 import type { SavedCopy } from './copy'
+import { fromFiles, type CopyFile } from './copyFiles'
 import type { Change } from './steps'
 import { APPLY_VERSION } from './version'
 import { SharedWorkbook } from './workbook'
@@ -14,21 +15,9 @@ export interface CopyRequest {
   onlyTry: boolean
 }
 
-interface CopyFile {
-  files?: number
-  head?: SavedCopy['head']
-  chunks: SavedCopy['chunks']
-}
-
 type CopyAnswer = { apply: number } & ({ files: string[] } | { failed: number | null })
 
 const unpacked = (part: Uint8Array) => JSON.parse(gunzipSync(part).toString())
-
-export function fromFiles(files: readonly CopyFile[]): SavedCopy {
-  const head = files[0]?.head
-  if (!head) throw new Error('A saved copy needs its first file')
-  return { head, chunks: Object.assign({}, ...files.map((file) => file.chunks)) }
-}
 
 export function toFiles({ head, chunks }: SavedCopy): CopyFile[] {
   const groups: SavedCopy['chunks'][] = []
