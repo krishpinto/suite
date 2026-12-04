@@ -109,6 +109,7 @@ describe('a day-first sheet', () => {
     await type({ A1: '25/12/2026' })
     expect(await book.findCells(SHEET, '25/12')).toEqual([{ row: 1, col: 1, input: '25/12/2026' }])
     expect(applyNumberFmt('3/4/2026', 'date:long', true)).toBe('3 Apr 2026')
+    expect(applyNumberFmt('3/4/2026', 'date', true)).toBe('03/04/2026')
     const { numFmts } = await book.readRect(SHEET, A1, { numFmts: true })
     expect(numFmts).toEqual([['dd/mm/yyyy']])
   })
@@ -126,9 +127,10 @@ describe('a day-first sheet', () => {
     const doc = new Y.Doc()
     const write = {
       kind: 'sheets',
+      timeZone: 'Asia/Kolkata',
       sheets: [{ name: SHEET, rows: [['25/12/2026', '3/4/2026', '=B1+1']] }],
     }
-    const made = agentAnswer({ write, client: 7, timeZone: 'Asia/Kolkata' }, [])
+    const made = agentAnswer({ write, client: 7 }, [])
     Y.applyUpdate(doc, Buffer.from(fromPartial<{ update: string }>(made).update, 'base64'))
     const parts = [Y.encodeStateAsUpdate(doc)]
     expect(agentAnswer({ read: true }, parts)).toEqual({ sheets: write.sheets })
@@ -190,6 +192,42 @@ describe('changing the date order', () => {
     expect(docInputs(tab)[`${SHEET}!C1`]).toBe('3/4/2026')
   })
 
+  it.each([
+    ['mdy', 'dmy', '3/4/2026'],
+    ['dmy', 'mdy', '4/3/2026'],
+  ] as const)(
+    'keeps a date copied from a %s spreadsheet into a %s one',
+    async (from, to, saved) => {
+      const texts: string[] = []
+      vi.stubGlobal('navigator', { clipboard: { writeText: async (t: string) => texts.push(t) } })
+      const clipboardOf = ({ book, isDayFirst }: Awaited<ReturnType<typeof editor>>) =>
+        createClipboard({
+          cells: {
+            read: book.readRect,
+            write: book.writeInputs,
+            overwrite: book.overwriteInputs,
+            formulas: async () => [],
+          },
+          getCurrentSheet: () => SHEET,
+          isDayFirst,
+        })
+      const source = await editor(from)
+      await source.type({ A1: '3/4/2026', B1: '=TEXT(A1,"dd/mm/yyyy")' })
+      const read = await source.book.readRect(SHEET, { ...A1, c1: 1 })
+      const text = read.displays[0]![1]!
+      await clipboardOf(source).copy({ ...A1, c1: 1 })
+      const target = await editor(to)
+      await clipboardOf(target).pasteFromText(texts[0], 'A1')
+      await target.tab.glue.commit()
+      vi.unstubAllGlobals()
+      expect(docInputs(source.tab)[`${SHEET}!A1`]).toBe(saved)
+      expect(docInputs(target.tab)).toEqual({
+        [`${SHEET}!A1`]: saved,
+        [`${SHEET}!B1`]: to === 'dmy' ? fromDayFirst(text) : text,
+      })
+    },
+  )
+
   it('keeps a date that undo brings back', async () => {
     const { book, tab, type } = await editor('mdy')
     await type({ A1: '3/4/2026' })
@@ -200,6 +238,17 @@ describe('changing the date order', () => {
     await undo.undo()
     expect(docInputs(tab)).toEqual({ [`${SHEET}!A1`]: '3/4/2026' })
     expect(isDocDayFirst(tab.doc)).toBe(true)
+  })
+
+  it('keeps a filter on text that only starts like a date', async () => {
+    const { book, tab, type, isDayFirst } = await editor('mdy')
+    await type({ A1: 'Address', A2: '10.0.0.1', A3: '10.0.0.2' })
+    const filter = createSortFilter({ read: book.readRect, write: book.writeInputs }, isDayFirst)
+    filter.setRange({ ...A1, r1: 2 }, SHEET)
+    filter.setFilter(0, { operator: 'inSet', values: ['10.0.0.1'] }, SHEET)
+    setDateOrder(tab.doc, 'dmy', tab.glue.localOrigin)
+    await filter.refresh(SHEET)
+    expect([...filter.computeHiddenRows(SHEET)]).toEqual([2])
   })
 
   it('keeps a filter on the dates it was set to', async () => {
