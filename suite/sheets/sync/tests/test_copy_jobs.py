@@ -5,12 +5,13 @@ from unittest.mock import patch
 
 import frappe
 import orjson
+from frappe import storage
 from frappe.tests import IntegrationTestCase
 from frappe.utils import now_datetime
 
 from suite.content import checker, convert
 from suite.sheets import content as sheets_content
-from suite.sheets.sync import copies, copy_jobs, node, places, upgrades
+from suite.sheets.sync import copies, copy_jobs, fast_copies, node, places, upgrades
 from suite.sheets.sync.tables import ensure_tables
 from suite.sheets.sync.tests.support import OpenSheet, add_sheet, delete_sheet, typed
 
@@ -108,6 +109,21 @@ class TestCopyJobs(SheetCase):
         self.assertEqual(self.open()["changes"][-1]["change"]["voids"], 2)
         copy_jobs.make_copy(self.doc_id)
         self.assertEqual((self.open()["copy"], self.texts()), (4, {"0.1": ["kept"], "0.2": ["also kept"]}))
+
+    def test_a_big_sheets_copy_has_a_fast_file_that_is_replaced_by_the_next_one(self):
+        cells = [[f"0.{row}", "0.1", str(row), None, None] for row in range(1, 20_001)]
+        self.save({"op": "set", "sheet": "0.1", "cells": cells})
+        self.assertFalse(self.open()["fast"])
+
+        copy_jobs.make_copy(self.doc_id)
+        self.assertTrue(self.open()["fast"])
+        self.assertGreater(len(gzip.decompress(fast_copies.load(self.doc_id, 1))), 20_000)
+
+        self.save(typed(A1="new"))
+        copy_jobs.make_copy(self.doc_id)
+        self.assertEqual(frappe.get_all("Sheet Fast Copy", {"doc_id": self.doc_id}, pluck="rev"), [2])
+        with patch.object(storage.get_driver().__class__, "read", side_effect=FileNotFoundError):
+            self.assertIsNone(fast_copies.load(self.doc_id, 2), "its bytes are gone")
 
     def test_a_save_while_the_copy_is_made_does_not_stop_it(self):
         self.save(typed(A1="one"))
