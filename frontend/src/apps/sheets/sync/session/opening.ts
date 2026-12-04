@@ -106,8 +106,9 @@ export async function downloadCopy(host: SessionHost, rev: number): Promise<Save
   const rest = await Promise.all(Array.from({ length: count - 1 }, (_, i) => read(i + 1)))
   const chunks: SavedCopy['chunks'] = {}
   for (const part of [first, ...rest]) {
-    if (!isChunks(part.chunks)) throw new SyncRefusal(HTTP_OK, 'malformed')
-    Object.assign(chunks, part.chunks)
+    const held = part.chunks ?? {}
+    if (!isChunks(held)) throw new SyncRefusal(HTTP_OK, 'malformed')
+    Object.assign(chunks, held)
   }
   if (!isHead(first.head)) throw new SyncRefusal(HTTP_OK, 'malformed')
   return { head: first.head, chunks }

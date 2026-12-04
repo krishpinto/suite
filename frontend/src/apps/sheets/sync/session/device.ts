@@ -36,6 +36,7 @@ export interface Device {
   keepUnsent(from: Sender, lineage: string, unsent: Unsent, at: ListsAt): Promise<void>
   dropUnsent(from: Sender, seq: number): Promise<void>
   keepSender(from: Sender, lineage: string): Promise<void>
+  onOtherTab(listener: () => void, signal: AbortSignal): void
   keepTexts(from: Sender, lineage: string, at: ListsAt, texts: LandedText[]): Promise<void>
   release(from: Sender): Promise<void>
   keep(edits: Omit<KeptEdits, 'id'>): Promise<void>
@@ -138,14 +139,23 @@ export async function openDevice(user: string, node: string): Promise<Device | n
   const opened = databases.get(name) ?? openDatabase(name)
   databases.set(name, opened)
   const db = await opened
-  return db && new IndexedDevice(db, node)
+  return db && new IndexedDevice(db, node, `${name}:${node}`)
 }
 
 class IndexedDevice implements Device {
   constructor(
     private readonly db: IDBDatabase,
     private readonly node: string,
+    private readonly channel: string,
   ) {}
+
+  onOtherTab(listener: () => void, signal: AbortSignal): void {
+    if (typeof BroadcastChannel === 'undefined') return
+    const tabs = new BroadcastChannel(this.channel)
+    tabs.addEventListener('message', listener)
+    signal.addEventListener('abort', () => tabs.close())
+    tabs.postMessage(null)
+  }
 
   private range(...parts: (string | number)[]): IDBKeyRange {
     return IDBKeyRange.bound([this.node, ...parts], [this.node, ...parts, []])

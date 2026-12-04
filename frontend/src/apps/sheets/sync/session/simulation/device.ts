@@ -84,6 +84,8 @@ export class MemoryDevice implements Device {
     this.sender(from, lineage)
   }
 
+  onOtherTab() {}
+
   async keepTexts(from: Sender, lineage: string, textsAt: ListsAt, texts: LandedText[]) {
     Object.assign(this.sender(from, lineage), structuredClone({ textsAt, texts }))
   }

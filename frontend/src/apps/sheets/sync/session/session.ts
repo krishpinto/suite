@@ -158,6 +158,7 @@ export class Session implements SheetSession {
   private readonly device: Device | null
   private readonly copies: Map<number, SavedCopy>
   private readonly listeners = new Set<SessionEvents>()
+  private readonly awaited = new Set<string>()
   private readonly unheard: Notice[] = []
   private readonly locks: HeldLock[] = []
   private readonly closing = new AbortController()
@@ -228,9 +229,15 @@ export class Session implements SheetSession {
   async start(): Promise<void> {
     const lock = await holdLock(this.lockName(this.own))
     if (lock) this.locks.push(lock)
+    await this.device?.keepSender(this.own, this.place.lineage).catch(() => {})
     await this.takeLeftovers()
+    this.device?.onOtherTab(() => void this.takeLeftovers(), this.closing.signal)
     this.poll()
     this.afterChange()
+  }
+
+  private get isClosed(): boolean {
+    return this.closing.signal.aborted
   }
 
   get workbook(): SharedWorkbook {
@@ -317,7 +324,7 @@ export class Session implements SheetSession {
   }
 
   private afterChange(): void {
-    if (this.closing.signal.aborted) return
+    if (this.isClosed) return
     this.storeUnsent()
     this.send()
     this.tellStatus()
@@ -393,7 +400,7 @@ export class Session implements SheetSession {
   }
 
   private later(name: string, ms: number, work: () => void): void {
-    if (this.timers.has(name) || this.closing.signal.aborted) return
+    if (this.timers.has(name) || this.isClosed) return
     const run = () => {
       this.timers.delete(name)
       work()
@@ -472,7 +479,7 @@ export class Session implements SheetSession {
     const body = text.length > GZIP_CHARS ? await gzip(text) : new TextEncoder().encode(text)
     const isSmall = keepalive && body.byteLength < KEEPALIVE_BYTES
     const answer = await this.host.request({ address: 'push', body, keepalive: isSmall })
-    if (!this.closing.signal.aborted) this.settle(readReply(answer), from, changes)
+    if (!this.isClosed) this.settle(readReply(answer), from, changes)
   }
 
   private settle(reply: Reply, from: Sender, changes: PushedChange[]): void {
@@ -563,7 +570,7 @@ export class Session implements SheetSession {
   }
 
   private pull(): void {
-    if (this.closing.signal.aborted) return
+    if (this.isClosed) return
     if (this.reopening) {
       this.later('pull', HOLE_MS, () => this.pull())
       return
@@ -588,7 +595,7 @@ export class Session implements SheetSession {
 
   private async pullChanges(): Promise<void> {
     const pulled = await pullAfter(this.host, this.replica.knownRev)
-    if (this.closing.signal.aborted || this.reopening) return
+    if (this.isClosed || this.reopening) return
     this.reached()
     if (pulled === 'rebuild') {
       this.reopen()
@@ -642,6 +649,7 @@ export class Session implements SheetSession {
   }
 
   heard(event: LiveEvent): void {
+    if (this.isClosed) return
     if (event.kind === 'changes') {
       this.heardChanges(event.message)
       return
@@ -684,6 +692,7 @@ export class Session implements SheetSession {
   }
 
   private apply(changes: readonly SavedChange[] = []): void {
+    if (this.isClosed) return
     const { replica } = this
     const started = Date.now()
     const hasMore = replica.receive(changes, () => Date.now() - started > SLICE_MS)
@@ -703,14 +712,14 @@ export class Session implements SheetSession {
     downloadCopy(this.host, rev).then(
       (copy) => {
         this.copies.set(rev, copy)
-        if (!this.closing.signal.aborted) this.apply()
+        this.apply()
       },
       () => this.later('apply', RETRY_MS, () => this.apply()),
     )
   }
 
   private reopen(isNewSender = false): void {
-    if (this.closing.signal.aborted) return
+    if (this.isClosed) return
     this.reopening ??= this.openAgain(isNewSender)
       .catch((error: unknown) => {
         this.pullFailed(error)
@@ -736,7 +745,7 @@ export class Session implements SheetSession {
       if (typeof browser !== 'number') throw new SyncRefusal(browser.status, reasonOf(browser))
       this.own = { ...own, browser }
     }
-    if (this.closing.signal.aborted) return
+    if (this.isClosed) return
     this.replaceReplica(opening, since)
     if (isNewSender) this.replica.restart()
     this.join(opening.rooms)
@@ -772,7 +781,7 @@ export class Session implements SheetSession {
     if (!this.device || !this.place.canWrite) return
     const leftovers = await this.device.leftovers().catch(() => [])
     const others = leftovers
-      .filter(({ from }) => !this.replica.knows(from))
+      .filter(({ from }) => !this.replica.knows(from) && !this.awaited.has(from.sid))
       .sort((a, b) => (a.from.browser ?? Infinity) - (b.from.browser ?? Infinity))
     for (const leftover of others) {
       const lock = await holdLock(this.lockName(leftover.from))
@@ -782,17 +791,23 @@ export class Session implements SheetSession {
   }
 
   private async takeWhenLeft(from: Sender): Promise<void> {
+    this.awaited.add(from.sid)
     const lock = await holdLock(this.lockName(from), this.closing.signal)
+    this.awaited.delete(from.sid)
     if (!lock) return
     const leftovers = (await this.device?.leftovers().catch(() => [])) ?? []
     const leftover = leftovers.find((one) => one.from.sid === from.sid)
-    if (leftover && !this.closing.signal.aborted && !this.replica.knows(from))
-      await this.take(leftover, lock)
+    if (leftover && !this.isClosed && !this.replica.knows(from)) await this.take(leftover, lock)
     else lock.release()
   }
 
   private async take(leftover: Leftover, lock: HeldLock): Promise<void> {
     const { from, lineage, work } = leftover
+    if (!work.unsent.length && !work.texts.length) {
+      this.onDevice((device) => device.release(from))
+      lock.release()
+      return
+    }
     try {
       const isSame = lineage === this.place.lineage
       if (from.browser === null && isSame && this.isReachable) {
@@ -800,7 +815,7 @@ export class Session implements SheetSession {
         if (typeof browser === 'number') from.browser = browser
       }
       const since = isSame ? await this.changesSince(work.rev) : null
-      if (since === 'later' || this.closing.signal.aborted) {
+      if (since === 'later' || this.isClosed) {
         lock.release()
         return
       }
@@ -833,7 +848,7 @@ export class Session implements SheetSession {
 
   async accessChanged(): Promise<void> {
     const reply = await ask(this.host, { address: 'open' }).catch(() => null)
-    if (!reply || this.closing.signal.aborted) return
+    if (!reply || this.isClosed) return
     const canWrite = reply.body.can_write === true
     if (reply.status !== 200) this.setTrouble(troubleOf(reply, 'lost-read') ?? this.trouble)
     else if (!canWrite && this.place.canWrite) this.setTrouble('lost-edit')
@@ -864,7 +879,7 @@ export class Session implements SheetSession {
   }
 
   async close(): Promise<void> {
-    if (this.closing.signal.aborted) return
+    if (this.isClosed) return
     this.act(() => this.replica.finish())
     this.stop()
     await this.pushing
