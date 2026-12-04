@@ -26,6 +26,7 @@ EMPTY_HEAD = {
     "locale": "en",
     "names": [],
     "styles": [None],
+    "cells": 0,
     "tabs": [
         {
             "id": FIRST_TAB,

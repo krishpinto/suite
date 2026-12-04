@@ -1,0 +1,199 @@
+import io
+import uuid
+from datetime import date, timedelta
+from unittest.mock import patch
+
+import frappe
+from frappe.storage.blob import put_blob
+from frappe.tests import IntegrationTestCase
+from frappe.utils import now_datetime
+from openpyxl import Workbook
+
+from suite import drive
+from suite.content import Refusal
+from suite.drive._core.nodes import create_file
+from suite.drive.framework import principals_for_request
+from suite.sheets import content as sheets_content
+from suite.sheets import fill_new_sheet
+from suite.sheets.drive import SPEC, docname_for_node
+from suite.sheets.http.tests.test_sync_routes import Tab
+from suite.sheets.http.tests.test_sync_routes import typed as changed
+from suite.sheets.sync import copy_jobs, followups, places, rows, starts, versions
+from suite.sheets.sync.tables import COLUMNS, DOC_TABLE
+from suite.sheets.sync.tests.support import OpenSheet, typed
+from suite.sheets.sync.tests.test_copy_jobs import HAS_NODE
+from suite.tests.utils import ensure_user, session_for
+
+OWNER = "sheets-drive-owner@example.com"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class TestDriveActions(OpenSheet, IntegrationTestCase):
+    """What Drive does with a sheet on the new sync, each time with an edit that no saved copy holds yet."""
+
+    def setUp(self):
+        super().setUp()
+        if not HAS_NODE:
+            self.skipTest("needs Node and the built Sheets converter")
+
+        ensure_user(OWNER)
+        sheets_content.turn_on()
+        frappe.set_user(OWNER)
+        self.addCleanup(frappe.set_user, "Administrator")
+        for started in (
+            patch.dict(frappe.local.conf, sheets_new_sync="new"),
+            patch.object(places, "request_calculation"),
+        ):
+            started.start()
+            self.addCleanup(started.stop)
+
+        self.home = drive.personal_root_for(OWNER) or drive.ensure_personal_root(OWNER)
+        self.node = drive.create_document(self.home, f"Drive {uuid.uuid4().hex[:8]}", content_doctype="Sheet")
+        frappe.db.commit()
+        self.doc_id = rows.find_doc(self.node).id
+        self.start_session()
+        self.save(typed(A1="copied"))
+        copy_jobs.make_copy(self.doc_id)
+        self.save(typed(A2="later"))
+
+    def use(self, node: str) -> None:
+        """Go on with another sheet."""
+        self.node, self.doc_id = node, rows.find_doc(node).id
+        copy_jobs.make_copy(self.doc_id)
+
+    def test_a_copy_has_the_newest_edits_and_goes_its_own_way(self):
+        original = self.node
+        copied = drive.copy(self.node, self.home, title=f"Copy {uuid.uuid4().hex[:8]}")
+        frappe.db.commit()
+        self.save(typed(A1="only in the original"))
+
+        self.use(copied)
+
+        self.assertEqual(self.texts(), {"0.1": ["copied"], "0.2": ["later"]})
+        session = self.session
+        self.start_session()
+        self.assertGreater(self.session, session, "a browser number isn't used again in a copy")
+        self.save(typed(A1="only in the copy"))
+        self.use(original)
+        self.assertEqual(self.texts(), {"0.1": ["only in the original"], "0.2": ["later"]})
+
+    def test_a_version_is_restored_by_loading_it(self):
+        seq = drive.take_version(self.node, kind="milestone", label="Before")
+        frappe.db.commit()
+        self.save(typed(A1="", A2="", A3="after"))
+        self.assertIsNone(versions.loadable_rev(self.node, seq))
+        [method, version] = places.request_calculation.call_args.args
+        frappe.get_attr(method)(version)
+        frappe.db.commit()
+
+        self.assertEqual(self.save({"op": "load", "rev": versions.loadable_rev(self.node, seq)})["rev"], 4)
+
+        copy_jobs.make_copy(self.doc_id)
+        self.assertEqual(self.texts(), {"0.1": ["copied"], "0.2": ["later"]})
+
+    def test_a_version_can_start_a_new_copy(self):
+        seq = drive.take_version(self.node, kind="milestone", label="Before")
+        frappe.db.commit()
+        self.save(typed(A1="", A2="", A3="after"))
+        source = self.node
+        copied = drive.copy(source, self.home, title=f"Copy {uuid.uuid4().hex[:8]}")
+        frappe.db.commit()
+
+        versions.start_from_version(copied, source, seq)
+
+        self.use(copied)
+        self.assertEqual(self.texts(), {"0.1": ["copied"], "0.2": ["later"]})
+        self.start_session()
+        with self.assertRaises(Refusal):
+            versions.start_from_version(copied, source, seq)
+
+    def test_an_imported_file_opens_with_its_cells_formats_sizes_and_merges(self):
+        frappe.db.set_value("User", OWNER, "time_zone", "Asia/Kolkata")
+        book = Workbook()
+        first = book.active
+        first.append(["Date", "Cost", "007"])
+        first.append([date(2026, 12, 25), 5, None, "=B2*2"])
+        first["A2"].number_format = "dd/mm/yyyy"
+        first["A6"] = "25/12/2026"
+        first.merge_cells("A4:B5")
+        first.row_dimensions[2].height = 30
+        first.column_dimensions["D"].hidden = True
+        first.freeze_panes = "A2"
+        book.create_sheet("Second")["A7"] = "x"
+        stream = io.BytesIO()
+        book.save(stream)
+        stream.seek(0)
+        blob = put_blob(stream, is_private=True, filename="book.xlsx")
+        title = uuid.uuid4().hex[:8]
+        file = create_file(
+            principals_for_request(),
+            self.home,
+            f"{title}.xlsx",
+            blob=blob.name,
+            size=blob.file_size,
+            mime=XLSX,
+        )
+
+        imported = drive.import_document(self.home, title, content_doctype="Sheet", from_node=file)
+
+        frappe.db.commit()
+        self.use(imported)
+        self.start_session()
+        self.save(typed(A9="=D2+1"))
+        copy_jobs.make_copy(self.doc_id)
+        self.assertEqual(self.doc.copy_rev, 1, "the formula engine opens what the import wrote")
+        head, texts = self.open()["sheet"]["head"], self.texts()
+        self.assertEqual(texts["0.1"], ["Date", "Cost", "'007"])
+        self.assertEqual(texts["0.2"], ["2026-12-25", "5", 1, "=B2*2"])
+        first_tab, second_tab = head["tabs"]
+        self.assertEqual((first_tab["name"], second_tab["name"]), ("Sheet", "Second"))
+        self.assertIn("date:dmy", [(style or {}).get("numberFormat") for style in head["styles"]])
+        self.assertEqual((texts["0.6"], head["dateOrder"]), (["12/25/2026"], "dmy"), "typed day first")
+        self.assertEqual(first_tab["rowLines"], [["0.2", None, {"manual": True, "size": 40}]])
+        self.assertEqual(first_tab["colLines"], [["0.4", None, {"hidden": True, "size": 96}]])
+        objects = {kind: value for _, kind, value in first_tab["objects"]}
+        self.assertEqual(objects["merge"], {"range": ["0.4", "0.1", "0.5", "0.2"]})
+        self.assertEqual(objects["freeze"], {"rows": 1, "cols": 0})
+
+    def test_a_sheet_made_with_cells_in_it_has_them_at_once(self):
+        node = drive.create_document(self.home, f"Filled {uuid.uuid4().hex[:8]}", content_doctype="Sheet")
+        fill_new_sheet(node, [["Budget", None], ["5", "=A2*2"]], {"A2": "number"})
+        frappe.db.commit()
+
+        self.use(node)
+
+        self.assertEqual(self.texts(), {"0.1": ["Budget"], "0.2": ["5", "=A2*2"]})
+
+    def test_drive_hears_of_edits_and_gets_a_version_and_the_text(self):
+        self.addCleanup(frappe.cache.delete_value, followups.OWED_KEY)
+        tab = Tab(self.node, OWNER, session_for(OWNER)).start()
+        long_ago = now_datetime() - timedelta(days=2)
+        frappe.db.set_value("Drive Node", self.node, "content_modified", long_ago)
+        frappe.db.commit()
+
+        tab.push(tab.body(changed("<b>typed</b>", row=4, frame=2)))
+        copy_jobs.make_copy(self.doc_id)
+        followups.take_owed_versions()
+
+        frappe.db.rollback()
+        self.assertGreater(frappe.db.get_value("Drive Node", self.node, "content_modified"), long_ago)
+        self.assertIn("&lt;b&gt;typed&lt;/b&gt;", frappe.db.get_value("Sheet", {"node": self.node}, "html"))
+        [version] = drive.list_versions(self.node)["rows"]
+        self.assertEqual((version["kind"], version["owner"]), ("auto", OWNER))
+
+        tab.push(tab.body(changed("again", row=5, frame=3)))
+        copy_jobs.make_copy(self.doc_id)
+        followups.take_owed_versions()
+        self.assertEqual(len(drive.list_versions(self.node)["rows"]), 1, "ten minutes apart")
+
+    def test_purging_a_sheet_deletes_everything_it_had(self):
+        with patch.object(frappe, "enqueue") as queued:
+            SPEC.on_purge(docname_for_node(self.node))
+
+        frappe.db.commit()
+        [call] = [call for call in queued.call_args_list if call.args == (starts.DELETE_PURGED,)]
+        starts.delete_purged(call.kwargs["doc_id"])
+
+        for name in COLUMNS:
+            key = "id" if name == DOC_TABLE else "doc_id"
+            self.assertFalse(frappe.db.sql(f"SELECT 1 FROM `{name}` WHERE `{key}` = %s", self.doc_id), name)
