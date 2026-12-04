@@ -91,6 +91,7 @@ export class EditorSync implements SheetSync {
   private selected: Memo | null = null
   private sent = 0
   private isActing = false
+  private readonly copiedTabs = new Set<string>()
   private arranged: (() => void)[] = []
   private readonly copies: ((copied: CopiedCells | null) => void)[] = []
   private localWrites: NonBatchCommand[] | null = null
@@ -173,6 +174,7 @@ export class EditorSync implements SheetSync {
 
   private follow(edit: PageEdit): void {
     if (edit.op !== 'tab') return
+    if (edit.do === 'duplicate') this.copiedTabs.add(edit.sheet)
     const was = this.lists.tab(edit.sheet)?.name ?? ''
     this.lists.apply(edit.do === 'rename' ? { ...edit, was } : edit)
   }
@@ -188,8 +190,15 @@ export class EditorSync implements SheetSync {
     return this.ask((n) => ({ kind: 'edit', n, edits }))
   }
 
-  commit = async (): Promise<void> => {
+  private changedStores(): PageEdit[] {
     const edits = this.edits.take(this.lists)
+    const isCopied = (edit: PageEdit) =>
+      'sheet' in edit && edit.sheet !== null && this.copiedTabs.has(edit.sheet)
+    return edits.filter((edit) => !isCopied(edit))
+  }
+
+  commit = async (): Promise<void> => {
+    const edits = this.changedStores()
     if (edits.length) void this.send(edits)
     if (!this.isActing) return
     this.isActing = false
@@ -313,6 +322,8 @@ export class EditorSync implements SheetSync {
     const value = { order: isDayFirst ? ('dmy' as const) : ('mdy' as const) }
     void this.send([{ op: 'put', sheet: null, type: 'dateOrder', id: 'dateOrder', value }])
     void this.commit()
+    this.isDayFirst = isDayFirst
+    this.events?.dateOrder()
   }
 
   people(): ReturnType<typeof readPresence> {
@@ -357,7 +368,7 @@ export class EditorSync implements SheetSync {
   }
 
   private show(shown: Shown): void {
-    const unsaid = this.edits.take(this.lists)
+    const unsaid = this.changedStores()
     if (unsaid.length) void this.send(unsaid)
     void this.options.client.refresh()
     if (!shown.isLayout && shown.seen < this.sent) {
@@ -381,6 +392,7 @@ export class EditorSync implements SheetSync {
     const { stores } = this.options
     const before = this.lists
     if (lists) this.lists = new Lists(lists)
+    this.copiedTabs.clear()
     for (const { id, name } of before.live()) {
       const now = this.lists.tab(id)?.name
       if (now === undefined) stores.formats.deleteSheet(name)

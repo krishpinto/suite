@@ -1,3 +1,4 @@
+import { DEFAULT_TOTAL_COLS, DEFAULT_TOTAL_ROWS } from '../../core/view-model'
 import { bytesIn, createWorkerHost } from '../../core/worker'
 import type { SavedCopy } from '../copy'
 import { fromRuns, toRuns, type Run } from '../ids'
@@ -12,6 +13,7 @@ import type {
   SyncAnswer,
 } from '../session/types'
 import type { Step, Style } from '../steps'
+import type { SharedWorkbook } from '../workbook'
 import type { FromWorker, PageEdit, Shown, TabShown, ToWorker } from './messages'
 import { readsOf } from './reads'
 import { changesSince, openVersion } from './storedVersion'
@@ -240,9 +242,23 @@ export class SyncHost {
         this.waitingTabs.push(step)
         return [step]
       }
+      case 'put':
+        return edit.type === 'extent' && !this.isWider(workbook, edit) ? [] : [edit]
       default:
         return [edit]
     }
+  }
+
+  private isWider(workbook: SharedWorkbook, { sheet, value }: Edit & { op: 'put' }): boolean {
+    const tab = sheet === null ? undefined : workbook.lists.tab(sheet)
+    if (!tab || !value || !('rows' in value)) return false
+    const [rows, cols] = [Number(value.rows), Number(value.cols)]
+    let [lastRow, lastCol] = [DEFAULT_TOTAL_ROWS, DEFAULT_TOTAL_COLS]
+    for (const [r, c] of workbook.filled(tab.id)) {
+      lastRow = Math.max(lastRow, tab.rows.pos(r) + 1)
+      lastCol = Math.max(lastCol, tab.cols.pos(c) + 1)
+    }
+    return rows > lastRow || cols > lastCol
   }
 
   private addedLines(
