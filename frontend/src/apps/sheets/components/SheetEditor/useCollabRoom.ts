@@ -82,9 +82,14 @@ export function useCollabRoom({
     const stores = getStores()
     const opened = await open({ session, client, stores, getSelection, newSheetOrder }).catch(
       async (error: unknown) => {
-        if (!startEngine || !isMoved(error)) throw error
+        const isOffline = !navigator.onLine
+        if (!startEngine || (!isMoved(error) && !isOffline)) throw error
         const { openNewSync } = await import('../../sync/editor/start')
-        return openNewSync({ session, stores, getSelection, startEngine })
+        const moved = await openNewSync({ session, stores, getSelection, startEngine }).catch(
+          (reason: unknown) => Promise.reject(isOffline ? error : reason),
+        )
+        if (isOffline && moved.state !== 'live') throw error
+        return moved
       },
     )
     if (opened.state !== 'live') {
@@ -203,6 +208,7 @@ export function useCollabRoom({
   }
 
   const saveState = computed(() => status.value?.saveState ?? null)
+  const canArrange = computed(() => status.value?.canArrange ?? true)
   const hasUnsent = () => !!status.value?.hasUnsent
   const editingState = computed(() => {
     if (conversion.value) return 'closed'
@@ -302,6 +308,7 @@ export function useCollabRoom({
     saveState,
     hasUnsent,
     editingState,
+    canArrange,
     banner,
     users,
     cursors,

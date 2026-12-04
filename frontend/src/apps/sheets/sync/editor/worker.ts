@@ -15,6 +15,11 @@ if (
   )
   const ready = init()
   scope.onmessage = (event: MessageEvent<ToWorker>) => {
-    void ready.then(() => host.handle(event.data))
+    ready
+      .then(() => host.handle(event.data))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        scope.postMessage({ kind: 'crashed', message })
+      })
   }
 }

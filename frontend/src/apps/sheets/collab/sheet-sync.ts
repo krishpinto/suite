@@ -13,6 +13,7 @@ export interface SyncStatus {
   saveState: SaveState
   editingState: 'editing' | 'paused' | 'closed'
   banner: Banner | null
+  canArrange: boolean
   hasUnsent: boolean
   isKeptOnDevice: boolean
   undoneChange: string | null

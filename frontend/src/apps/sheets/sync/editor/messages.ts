@@ -79,4 +79,5 @@ export type FromWorker =
   | { kind: 'compared'; cells: ChangedCell[] }
   | { kind: 'request'; n: number; request: SyncRequest }
   | { kind: 'rooms'; rooms: RoomKeys }
+  | { kind: 'crashed'; message: string }
   | { kind: 'closed' }

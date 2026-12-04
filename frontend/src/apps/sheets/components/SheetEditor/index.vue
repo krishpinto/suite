@@ -413,6 +413,7 @@
         :has-hidden-cols="manualHiddenCols.size > 0"
         :can-paste="clipboardHas"
         :range-protected="selectionHasProtectedRange()"
+        :can-arrange="collab.canArrange.value"
         :row-count="_targetRows().count"
         :col-count="_targetCols().count"
         @insert-row="doInsertRow"
@@ -1810,6 +1811,7 @@ const menuBar = computed(() =>
   buildMenuBar({
     mayEdit: props.writable,
     readOnly: readOnly.value,
+    canArrange: collab.canArrange.value,
     file: props.fileActions,
     importCSV: () => csvInputRef.value?.click(),
     importXLSX: () => xlsxInputRef.value?.click(),

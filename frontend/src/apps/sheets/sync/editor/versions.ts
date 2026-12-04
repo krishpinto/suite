@@ -74,6 +74,7 @@ export async function showVersion(
     prepareVersion: () => Promise.reject(new Error('A version has no versions')),
     post: link.post,
     close() {},
+    crashed() {},
   })
   return { isDayFirst: sync.isDayFirst }
 }

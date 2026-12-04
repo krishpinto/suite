@@ -58,6 +58,7 @@ export async function openEditorSync(options: OpenEditorOptions): Promise<Opened
         port.onmessage?.(new MessageEvent('message', { data: message.message }))
       else if (message.kind === 'opened') resolve(message)
       else if (message.kind === 'old') resolve('old')
+      else if (message.kind === 'crashed') reject(new Error(message.message))
       else if (message.kind === 'failed')
         reject(new OpenRefused(message.message, message.status, message.reason))
       else if (message.kind === 'closed') link.close()
@@ -82,7 +83,8 @@ export async function openEditorSync(options: OpenEditorOptions): Promise<Opened
   const { shown, status } = opened
   const { post } = link
   const { presence, close } = host
-  const page = { client, stores, getSelection, post, presence, prepareVersion, close }
+  const crashed = (reason: string) => port.onerror?.(new ErrorEvent('error', { message: reason }))
+  const page = { crashed, client, stores, getSelection, post, presence, prepareVersion, close }
   sync = new EditorSync({ ...page, shown, status })
   for (const message of early) sync.heard(message)
   return { state: 'live', sync }

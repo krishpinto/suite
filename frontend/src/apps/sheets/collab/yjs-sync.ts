@@ -38,6 +38,7 @@ function statusOf(status: RoomStatus): SyncStatus {
     saveState: saveStateOf(status),
     editingState: editingStateOf(status),
     banner: bannerFor(status),
+    canArrange: true,
     hasUnsent: hasUnsentWork(status),
     isKeptOnDevice,
     undoneChange,

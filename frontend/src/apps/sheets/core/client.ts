@@ -417,7 +417,8 @@ export async function createWorkbookClient(options: ClientOptions = {}): Promise
     idle,
     async refresh() {
       const res = await request<{ version: number; sheets?: string[] }>('apply', { commands: [] })
-      setSheets(res.sheets)
+      sheets = res.sheets ?? sheets
+      for (const cb of sheetListeners) cb(sheets)
       setVersion(res.version)
     },
     onCrash(cb) {

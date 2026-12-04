@@ -55,6 +55,7 @@ export interface EditorSyncOptions {
   shown: Shown
   status: SessionStatus
   close: () => void
+  crashed: (reason: string) => void
 }
 
 const CLOSED: ReadonlySet<string> = new Set(['lost-edit', 'lost-read', 'too-many-cells'])
@@ -64,6 +65,8 @@ const CAN_RELOAD: ReadonlySet<string> = new Set([
   'other-user',
   'stale-session',
 ])
+
+const SAVING_MS = 5000
 
 function isMemo(value: unknown): value is Memo {
   return isRecord(value) && typeof value.sheet === 'string' && Array.isArray(value.range)
@@ -115,13 +118,14 @@ export class EditorSync implements SheetSync {
   }
 
   get status(): SyncStatus {
-    const { canEdit, saving, unsent, isKeptOnDevice, trouble } = this.session
+    const { canEdit, canChangeLayout, saving, unsent, isKeptOnDevice, trouble } = this.session
     const isClosed = !canEdit && (trouble === null || CLOSED.has(trouble))
     const paused = isClosed ? 'closed' : 'paused'
     return {
       saveState: ({ saved: 'clean', saving: 'saving', unsent: 'unsaved' } as const)[saving],
       editingState: canEdit ? 'editing' : paused,
       banner: this.banner(),
+      canArrange: canChangeLayout,
       hasUnsent: unsent > 0,
       isKeptOnDevice,
       undoneChange: null,
@@ -157,7 +161,8 @@ export class EditorSync implements SheetSync {
       this.waiting.get(message.n)?.(message.result)
       this.waiting.delete(message.n)
       if (message.result.state === 'refused') toast.info(noticeText(message.result.notice))
-    } else if (message.kind === 'shown') this.show(message.shown)
+    } else if (message.kind === 'crashed') this.options.crashed(message.message)
+    else if (message.kind === 'shown') this.show(message.shown)
     else if (message.kind === 'recalculated') void this.options.client.refresh()
     else if (message.kind === 'contents') this.contents.shift()?.(message.bytes)
     else if (message.kind === 'copied') this.copies.shift()?.(message.copied)
@@ -386,6 +391,13 @@ export class EditorSync implements SheetSync {
 
   async flush(): Promise<void> {
     this.options.post({ kind: 'send' })
+    const until = Date.now() + SAVING_MS
+    while (this.canStillSave() && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+
+  private canStillSave(): boolean {
+    return this.session.saving !== 'saved' && this.session.trouble === null
   }
 
   async loseAccess(): Promise<void> {
