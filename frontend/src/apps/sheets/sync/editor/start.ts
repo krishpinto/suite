@@ -16,7 +16,7 @@ export interface StartOptions {
   startEngine: (port: WorkerPort) => Promise<WorkbookClient>
 }
 
-function spawn(): WorkerLink {
+export function spawn(): WorkerLink {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
   return {
     post: (message, transfer = []) => worker.postMessage(message, transfer),
@@ -27,7 +27,7 @@ function spawn(): WorkerLink {
   }
 }
 
-function isEditorStores(stores: GlueStores): stores is EditorStores {
+export function isEditorStores(stores: GlueStores): stores is EditorStores {
   return !!stores.formats && 'trackWrites' in stores.formats
 }
 
@@ -38,6 +38,8 @@ export async function openNewSync({
 }: StartOptions): Promise<OpenedSync> {
   if (!isEditorStores(stores)) throw new TypeError('The editor has no formats')
   const host = pageHost(session)
-  const opened = await openEditorSync({ ...options, stores, host, link: spawn() })
+  const prepareVersion = async (version: number) =>
+    (await import('./versions')).preparedRev(session.nodeId, version)
+  const opened = await openEditorSync({ ...options, stores, host, prepareVersion, link: spawn() })
   return opened === 'old' ? { state: 'disabled' } : opened
 }

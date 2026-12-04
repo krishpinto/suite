@@ -70,7 +70,7 @@ export interface SheetSync {
   shareSelection(selection: Selection | null): void
   sharedSelection(): Selection | null
   typedInputs(sheet: string): TypedInputs | null
-  docState(): Uint8Array
+  docState(): Uint8Array | Promise<Uint8Array>
   restore(version: number, bytes: Uint8Array): Promise<RestoreNotice>
   flush(): Promise<void>
   loseAccess(lost: LostAccess): Promise<void>

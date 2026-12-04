@@ -1,5 +1,7 @@
 import { toast } from 'frappe-ui'
 
+import { translate as __ } from '@/platform/translation'
+
 import type { RemoteChange } from '../../collab/glue'
 import type { Banner } from '../../collab/messages'
 import { peopleHere, type Person, type readPresence } from '../../collab/presence'
@@ -49,6 +51,7 @@ export interface EditorSyncOptions {
   getSelection: () => Selection | null
   post: (message: ToWorker) => void
   presence: SheetPresence
+  prepareVersion: (version: number) => Promise<number>
   shown: Shown
   status: SessionStatus
   close: () => void
@@ -100,6 +103,7 @@ export class EditorSync implements SheetSync {
   private isActing = false
   private readonly copiedTabs = new Set<string>()
   private arranged: (() => void)[] = []
+  private readonly contents: ((bytes: Uint8Array) => void)[] = []
   private readonly copies: ((copied: CopiedCells | null) => void)[] = []
   private localWrites: NonBatchCommand[] | null = null
   isDayFirst = false
@@ -155,6 +159,7 @@ export class EditorSync implements SheetSync {
       if (message.result.state === 'refused') toast.info(noticeText(message.result.notice))
     } else if (message.kind === 'shown') this.show(message.shown)
     else if (message.kind === 'recalculated') void this.options.client.refresh()
+    else if (message.kind === 'contents') this.contents.shift()?.(message.bytes)
     else if (message.kind === 'copied') this.copies.shift()?.(message.copied)
     else if (message.kind === 'notice') toast.info(noticeText(message.notice))
     else if (message.kind === 'status') {
@@ -362,12 +367,21 @@ export class EditorSync implements SheetSync {
     return null
   }
 
-  docState(): Uint8Array {
-    return new Uint8Array()
+  docState(): Promise<Uint8Array> {
+    return new Promise((resolve) => {
+      this.contents.push(resolve)
+      this.options.post({ kind: 'contents' })
+    })
   }
 
-  async restore(): Promise<RestoreNotice> {
-    return { isRestored: false, message: '' }
+  async restore(version: number): Promise<RestoreNotice> {
+    const rev = await this.options.prepareVersion(version).catch(() => null)
+    if (rev === null) return { isRestored: false, message: __('The version was not restored') }
+    const result = await this.send([{ op: 'load', rev }])
+    await this.commit()
+    return result.state === 'refused'
+      ? { isRestored: false, message: noticeText(result.notice) }
+      : { isRestored: true, message: __('Version restored') }
   }
 
   async flush(): Promise<void> {

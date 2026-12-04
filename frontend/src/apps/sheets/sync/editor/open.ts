@@ -18,6 +18,7 @@ export interface OpenEditorOptions {
   stores: EditorStores
   getSelection: () => Selection | null
   startEngine: (port: WorkerPort) => Promise<WorkbookClient>
+  prepareVersion?: (version: number) => Promise<number>
 }
 
 export class OpenRefused extends Error {
@@ -35,6 +36,8 @@ type Opened = Extract<FromWorker, { kind: 'opened' }>
 
 export async function openEditorSync(options: OpenEditorOptions): Promise<OpenedSync | 'old'> {
   const { host, link, stores, getSelection, startEngine } = options
+  const noVersions = () => Promise.reject(new Error('No versions here'))
+  const { prepareVersion = noVersions } = options
   const early: FromWorker[] = []
   let sync: EditorSync | null = null
   const port: WorkerPort = {
@@ -79,7 +82,8 @@ export async function openEditorSync(options: OpenEditorOptions): Promise<Opened
   const { shown, status } = opened
   const { post } = link
   const { presence, close } = host
-  sync = new EditorSync({ client, stores, getSelection, post, presence, shown, status, close })
+  const page = { client, stores, getSelection, post, presence, prepareVersion, close }
+  sync = new EditorSync({ ...page, shown, status })
   for (const message of early) sync.heard(message)
   return { state: 'live', sync }
 }

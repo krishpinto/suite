@@ -774,6 +774,7 @@ import { parseSparkline, sparkSpec } from '../../engine/sparkline.js'
 import { clearTypedFormats } from '../../engine/typed-formats.js'
 import { createValidationEngine } from '../../engine/validation.js'
 import { numFmtFromEngine } from '../../engine/xlsx-io.js'
+import { isOnNewSync } from '../../sync/editor/versionKind'
 import { cellId, colLabel, parseCellId } from '../../utils/cells.js'
 import { FONT_FAMILY_STACK } from '../../utils/font-stacks.js'
 import { applyNumberFmt, buildNumberFmt, parseNumberFmt } from '../../utils/format-number.js'
@@ -1018,10 +1019,7 @@ const collab = useCollabRoom({
   },
   onRemote: (change) => _onRemoteChange(change),
   onReopen: () => emit('reopen'),
-  startEngine: async (port) => {
-    await _startEngine(null, port)
-    return _client()
-  },
+  startEngine: _startEngineOn,
   readConversion: () =>
     client.query(
       api.sheets.documents.conversion,
@@ -1029,6 +1027,10 @@ const collab = useCollabRoom({
       { context: props.requestContext },
     ),
 })
+async function _startEngineOn(port) {
+  await _startEngine(null, port)
+  return _client()
+}
 function _glueStores() {
   return {
     formats,
@@ -2638,6 +2640,13 @@ function _afterWorkbookLoaded() {
 
 async function _openVersion() {
   try {
+    if (isOnNewSync(props.version)) {
+      const { showVersion } = await import('../../sync/editor/versions')
+      const shown = await showVersion(props.version, _glueStores(), _startEngineOn)
+      isDayFirst.value = shown.isDayFirst
+      _afterWorkbookLoaded()
+      return
+    }
     const stored = await readStoredVersion(props.version)
     if (!stored) throw new Error('unreadable version')
     if ('body' in stored) await loadBody(stored.body, { inDrive: true })
