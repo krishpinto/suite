@@ -1,9 +1,17 @@
 import { fromRuns } from '../ids'
+import type { Lists } from '../lists'
 import { isFormula, toIds, type CellText, type Formula } from '../refs'
 import type { ObjectValue } from '../steps'
 import type { SharedWorkbook } from '../workbook'
 import type { FormCell, FormStep, WriteForm } from './forms'
 import type { CellArea, CellPlace, Edit } from './types'
+
+function meantBy(text: string, sheet: string, lists: Lists): CellText {
+  if (!/^[+-]/.test(text)) return toIds(text, sheet, lists)
+  const formula = toIds(`=${text.replace(/^\+/, '')}`, sheet, lists)
+  const hasRefs = typeof formula !== 'string' && formula.some((part) => typeof part !== 'string')
+  return hasRefs ? formula : text
+}
 
 const cellKey = (sheet: string, r: string, c: string) => `${sheet}|${r}|${c}`
 
@@ -66,7 +74,7 @@ function typedCells(edit: Edit & { op: 'set' }, workbook: SharedWorkbook): FormC
     const before = isOld
       ? toIds(saw, sheet, workbook.lists)
       : (workbook.cellMeaning(sheet, row, col) ?? '')
-    const typed = toIds(text, sheet, workbook.lists)
+    const typed = meantBy(text.toWellFormed(), sheet, workbook.lists)
     return { r: row, c: col, text: typed, before, numFmt: numFmt ?? null }
   })
 }

@@ -287,7 +287,11 @@ function isEmpty(
   return !workbook.objects(sheet).some(([, , { range }]) => range && workbook.range(sheet, range))
 }
 
-function compareValues(a: string | number, b: string | number, direction: SortKey['direction']) {
+export function compareValues(
+  a: string | number,
+  b: string | number,
+  direction: SortKey['direction'],
+) {
   if (a === '' || b === '') return a === b ? 0 : a === '' ? 1 : -1
   const [x, y] = [displayNumber(a), displayNumber(b)]
   const isNumbers = !Number.isNaN(x) && !Number.isNaN(y)

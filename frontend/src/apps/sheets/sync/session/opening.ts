@@ -79,9 +79,12 @@ function isRoomKeys(value: unknown): value is RoomKeys {
   return isRecord(value) && Array.isArray(value.keys) && typeof value.epoch === 'number'
 }
 
-function isSavedCopy(value: unknown): value is SavedCopy {
-  if (!isRecord(value) || !isRecord(value.head) || !isRecord(value.chunks)) return false
-  return typeof value.head.rev === 'number' && Array.isArray(value.head.tabs)
+function isHead(value: unknown): value is SavedCopy['head'] {
+  return isRecord(value) && typeof value.rev === 'number' && Array.isArray(value.tabs)
+}
+
+function isChunks(value: unknown): value is SavedCopy['chunks'] {
+  return isRecord(value) && Object.values(value).every((chunk) => isRecord(chunk))
 }
 
 export function readPulled({ body }: Reply): Pulled | null {
@@ -101,11 +104,13 @@ export async function downloadCopy(host: SessionHost, rev: number): Promise<Save
   const first = await read(0)
   const count = typeof first.files === 'number' ? first.files : 1
   const rest = await Promise.all(Array.from({ length: count - 1 }, (_, i) => read(i + 1)))
-  const chunks: Record<string, unknown> = {}
-  for (const part of [first, ...rest]) Object.assign(chunks, part.chunks)
-  const copy = { head: first.head, chunks }
-  if (!isSavedCopy(copy)) throw new SyncRefusal(HTTP_OK, 'malformed')
-  return copy
+  const chunks: SavedCopy['chunks'] = {}
+  for (const part of [first, ...rest]) {
+    if (!isChunks(part.chunks)) throw new SyncRefusal(HTTP_OK, 'malformed')
+    Object.assign(chunks, part.chunks)
+  }
+  if (!isHead(first.head)) throw new SyncRefusal(HTTP_OK, 'malformed')
+  return { head: first.head, chunks }
 }
 
 export async function pullAfter(host: SessionHost, after: number): Promise<Pulled | 'rebuild'> {

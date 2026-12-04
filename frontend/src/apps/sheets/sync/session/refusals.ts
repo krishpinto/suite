@@ -4,21 +4,23 @@ import type { NoticeKind, Trouble } from './types'
 
 export const REOPENS = new Set(['lineage', 'session', 'epoch'])
 
-const REFUSED: Readonly<Record<string, NoticeKind>> = {
-  size: 'too-large',
-  malformed: 'refused',
-  v: 'refused',
-  frame: 'refused',
-  id: 'refused',
-  old: 'too-old',
-  was: 'renamed',
-  'last-tab': 'last-tab',
-  copy: 'no-version',
-  grid: 'grid-full',
-}
+const REFUSED = new Map<string, NoticeKind>(
+  Object.entries({
+    size: 'too-large',
+    malformed: 'refused',
+    v: 'refused',
+    frame: 'refused',
+    id: 'refused',
+    old: 'too-old',
+    was: 'renamed',
+    'last-tab': 'last-tab',
+    copy: 'no-version',
+    grid: 'grid-full',
+  } as const),
+)
 
 export function refusalKind(reason: string, { form }: Unsent): NoticeKind | null {
-  if (reason !== 'name') return REFUSED[reason] ?? null
+  if (reason !== 'name') return REFUSED.get(reason) ?? null
   const choosesName = form.some(
     (step) => step.op === 'restore' || (step.op === 'tab' && 'mayRename' in step && step.mayRename),
   )

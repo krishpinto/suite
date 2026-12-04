@@ -125,6 +125,7 @@ export class Replica {
   isOutdated = false
   hasFailed = false
   private open: Unsent | null = null
+  private readonly wanted: ('undo' | 'redo')[] = []
   private lastSeq = 0
   private lastId = 0
   private isApplying = false
@@ -282,7 +283,10 @@ export class Replica {
     if (!last) return NOTHING
     const { unsent } = last
     const shown = unsent && this.shown.get(unsent)
-    if (unsent && !shown) return { state: 'pending', unsent }
+    if (unsent && !shown) {
+      this.wanted.push(kind)
+      return { state: 'pending', unsent }
+    }
     stack.pop()
     const form = unsent
       ? (shown ?? []).toReversed().flatMap(({ steps, results }) => this.undoOf(steps, results))
@@ -432,6 +436,7 @@ export class Replica {
     this.isApplying = false
     this.showFrom(0)
     this.askAgain()
+    if (!this.open) for (const kind of this.wanted.splice(0)) this[kind]()
     for (const update of updates) this.options.updated(update)
     return this.canGoOn()
   }
@@ -665,6 +670,11 @@ export class Replica {
       const isOwn = this.senders.some(({ browser }) => browser === session)
       if (!isOwn && rev > saved.textsRev) this.tellDeleted(change, lists, false)
       if (landed) away.push({ one: landed, at: rev })
+      if (change.change.ops.some((step) => step.op === 'load'))
+        for (const undo of held.filter(({ one }) => one.kind !== 'edit')) {
+          held.splice(held.indexOf(undo), 1)
+          tell('cant-undo', undo.one)
+        }
       for (const step of change.change.ops) {
         const next = listsAfter(lists, step, this.oldTabs)
         if (movesForms(step)) {
