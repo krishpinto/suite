@@ -7,15 +7,12 @@ again and found the same texts, formats, objects and shown values, and its rows,
 
 import base64
 import contextlib
-import gzip
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 import frappe
-import orjson
 from frappe.query_builder import Order, Table
-from frappe.query_builder.functions import Length, Min
+from frappe.query_builder.functions import Min
 from frappe.utils import now_datetime
 
 from suite.content import Refusal
@@ -24,7 +21,6 @@ from suite.sheets.sync import copies, followups, node, places, rows, upkeep
 from suite.sheets.sync.contents import Contents, CopyFailed, loaded_by, next_copy, read
 from suite.sheets.sync.lists import Tabs
 from suite.sheets.sync.tables import CHANGE_TABLE, COPY_TABLE, DOC_TABLE
-from suite.sheets.sync.upgrades import APPLY_VERSION
 
 MAKE_COPY = "suite.sheets.sync.copy_jobs.make_copy"
 DUE_CHANGES = 500
@@ -165,7 +161,7 @@ def has_same_lists(tail: Tail, first_file: bytes) -> bool:
     if tail.tabs is None:
         return True
 
-    copied = copies.tabs_in(orjson.loads(gzip.decompress(first_file))["head"])
+    copied = copies.tabs_in(first_file)
     return live_lists(copied) == live_lists(tail.tabs)
 
 
@@ -182,6 +178,9 @@ def install(tail: Tail, files: list[bytes]) -> bool:
     """Store the copy and start using it; False, leaving nothing, when the sheet got a newer one or was reopened."""
     control = Table(DOC_TABLE)
     rev = tail.contents.rev
+    if copies.load_file(tail.doc.id, rev, 0) is not None:
+        copies.delete_copies(tail.doc.id, [rev])
+
     copies.store_copy(tail.doc.id, rev, files)
     used = changed_rows(
         frappe.qb.update(control)
@@ -245,15 +244,20 @@ def delete_old_copies(doc_id: str) -> None:
 
 
 def trim_old_changes() -> None:
-    """Daily: delete the changes that are over 30 days old and in a saved copy."""
+    """Daily: delete the changes that are over 30 days old and in a saved copy that the sheet has used."""
     change = Table(CHANGE_TABLE)
     before = now_datetime() - KEPT_CHANGES
     oldest = frappe.qb.from_(change).select(change.doc_id).groupby(change.doc_id)
     for (doc_id,) in oldest.having(Min(change.created) < before).run():
+        doc = rows.load_doc(doc_id)
+        if doc is None:
+            continue
+
+        used = [rev for rev in copies.copy_revs(doc_id) if rev <= doc.copy_rev]
         query = frappe.qb.from_(change).select(change.rev).where(change.doc_id == doc_id)
-        old_enough = query.where(change.created < before).where(change.rev.isin(copies.copy_revs(doc_id)))
+        old_enough = query.where(change.created < before).where(change.rev.isin(used or [0]))
         found = old_enough.orderby(change.rev, order=Order.desc).limit(1).run()
         tabs = copies.copied_tabs(doc_id, int(found[0][0])) if found else None
-        if tabs is not None and rows.load_doc(doc_id):
+        if tabs is not None:
             with contextlib.suppress(Refusal):
                 upkeep.trim(doc_id, int(found[0][0]), tabs)

@@ -4,8 +4,9 @@ Drive owns a sheet's title, place, grants, lifecycle, versions, comments, and
 byte charge. Sheets owns the body. A sheet's live body is its collaborative
 document on the content layer (`suite.sheets.content`, wrapped round `SPEC` by
 `with_content`); `sheets_data` is the old body, which the content layer converts
-and these callbacks still write for a sheet it hasn't converted. Everything Drive
-needs is the `SPEC` below, registered through the `drive_content_types` hook.
+and these callbacks still write for a sheet it hasn't converted. A sheet on Sheets'
+own sync (`suite.sheets.sync`) has its body there instead. Everything Drive needs
+is the `SPEC` below, registered through the `drive_content_types` hook.
 
 Every callable here takes and returns names, never documents, and reaches Drive
 only through `from suite import drive` (ARCHITECTURE.md, rule 2.2).
@@ -77,8 +78,7 @@ from suite.sheets.doctype.sheet.storage import (
     decode_sheets_data,
     encode_sheets_data,
 )
-from suite.sheets.sync import contents, reads, rows, starts, workbooks
-from suite.sheets.sync.node import NodeFailed
+from suite.sheets.sync import contents, copies, imports, reads, rows, starts
 from suite.sheets.sync.systems import new_sync_setting
 from suite.sheets.time_zone import user_time_zone
 
@@ -313,49 +313,52 @@ def create_started(node: str) -> str:
     """Insert one empty sheet bound to `node`, on the new sync when the site puts new sheets there."""
     docname = _LOGGED_SPEC.create_empty(node)
     if new_sync_setting() == "new":
-        starts.start(node, starts.empty())
+        starts.start(node, contents.beginning(copies.empty_copy()))
 
     return docname
 
 
 def import_started(file_node: str, node: str) -> str:
-    """Import one file into a sheet bound to `node`, on the new sync when the site puts new sheets there."""
+    """Import one file into a sheet bound to `node`, which starts on the new sync when the site puts new sheets there."""
     docname = _LOGGED_SPEC.import_from_file(file_node, node)
     if new_sync_setting() == "new":
-        workbook = json.loads(decode_sheets_data(frappe.db.get_value(DOCTYPE, docname, "sheets_data")))
-        try:
-            starts.start(node, workbooks.starting_with(workbook))
-        except (NodeFailed, contents.CopyFailed) as failed:
-            raise drive.DriveConflict(
-                _("That file could not be imported. Try again in a moment.")
-            ) from failed
-
-        frappe.db.set_value(DOCTYPE, docname, "sheets_data", encode_sheets_data(EMPTY_WORKBOOK))
+        imports.wait(node)
 
     return docname
 
 
 def duplicate_started(source_docname: str, node: str) -> str:
     """Copy one sheet under a new node, onto the sync that the source is on."""
-    source = rows.find_doc(node_of(source_docname) or "")
+    source = synced_doc(source_docname)
     if source is None:
         return _LOGGED_SPEC.duplicate(source_docname, node)
 
     docname = _LOGGED_SPEC.create_empty(node)
     starts.start(node, contents.read(source.id))
+    text = frappe.db.get_value(DOCTYPE, source_docname, "html")
+    frappe.db.set_value(DOCTYPE, docname, "html", text, update_modified=False)
     return docname
 
 
 def versioned_bytes(docname: str) -> tuple[IO[bytes], str]:
     """Answer the sheet as it is now, in the form of the sync it is on, for Drive to keep as a version."""
-    doc = rows.find_doc(node_of(docname) or "")
+    doc = synced_doc(docname)
     if doc is None:
         return _LOGGED_SPEC.version_bytes(docname)
 
     return io.BytesIO(contents.to_file(contents.read(doc.id))), VERSION_MIME
 
 
-def purge_started(docname: str) -> None:
+def synced_doc(docname: str) -> frappe._dict | None:
+    """Load the control row of a sheet on the new sync, or None; refused while it waits for its first cells."""
+    node = node_of(docname) or ""
+    if imports.is_waiting(node):
+        raise drive.DriveConflict(_("This sheet is still being imported. Try again in a moment."))
+
+    return rows.find_doc(node)
+
+
+def purge_sheet(docname: str) -> None:
     """Delete the sheet and everything both syncs have of it."""
     starts.purge(node_of(docname) or "")
     _LOGGED_SPEC.on_purge(docname)
@@ -375,7 +378,7 @@ SPEC = dataclasses.replace(
     import_from_file=import_started,
     duplicate=duplicate_started,
     version_bytes=versioned_bytes,
-    on_purge=purge_started,
+    on_purge=purge_sheet,
     threads_changed=threads_changed,
     access_changed=access_changed,
 )

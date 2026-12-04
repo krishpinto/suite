@@ -22,13 +22,15 @@ import { cellsIn, openParts, unpacked } from './nextCopy'
 import type { Change, DateOrder, Step } from './steps'
 import { SharedWorkbook } from './workbook'
 
-export interface AgentRequest {
+interface WriteRequest {
   revs: number[]
-  kind: 'read' | 'values' | 'write'
-  write?: unknown
-  browser?: number
-  isNew?: boolean
+  kind: 'write'
+  write: unknown
+  browser: number
+  isNew: boolean
 }
+
+export type AgentRequest = WriteRequest | { revs: number[]; kind: 'read' | 'values' }
 
 export async function agentRequest(request: AgentRequest, parts: readonly Uint8Array[]) {
   const { copy, changes, oldCopy } = openParts(parts, request.revs.length)
@@ -90,9 +92,9 @@ class AgentWrite {
 
   constructor(
     private workbook: SharedWorkbook,
-    { browser, isNew }: AgentRequest,
+    { browser, isNew }: WriteRequest,
   ) {
-    this.browser = browser ?? 0
+    this.browser = browser
     this.dateOrder = workbook.dateOrder
     this.empty = isNew ? workbook.lists.live()[0] : undefined
   }
@@ -104,15 +106,8 @@ class AgentWrite {
     } else {
       const tab = this.workbook.lists.named(write.sheet) ?? refuse('no_sheet', write.sheet)
       if (write.kind === 'heights') this.setHeights(tab, write.start - 1, write.heights)
-      else if (write.kind === 'cells')
-        this.type(tab, startCell(write.start, tab.name), write.rows, this.covered(tab))
-      else
-        this.type(
-          tab,
-          { row: this.workbook.rowsUsed(tab.id), col: 0 },
-          write.rows,
-          this.covered(tab),
-        )
+      else if (write.kind === 'cells') this.type(tab, startCell(write.start, tab.name), write.rows)
+      else this.type(tab, { row: this.workbook.rowsUsed(tab.id), col: 0 }, write.rows)
     }
     return this.ops
   }
@@ -188,12 +183,8 @@ class AgentWrite {
     return (pos: number) => line.at(pos) ?? `${this.browser}.${first + pos - line.length}`
   }
 
-  private type(
-    tab: Tab,
-    at: { row: number; col: number },
-    rows: Value[][],
-    refusedAt: (row: number, col: number) => 'merged' | 'protected' | undefined,
-  ) {
+  private type(tab: Tab, at: { row: number; col: number }, rows: Value[][]) {
+    const refusedAt = this.covered(tab)
     const widest = rows.reduce((n, row) => Math.max(n, row.length), 0)
     if (at.row + rows.length > MAX_ROW || at.col + widest > MAX_COL) refuse('past_grid', tab.name)
     const writes = rows.flatMap((values, r) =>

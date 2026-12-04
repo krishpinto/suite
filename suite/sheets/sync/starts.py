@@ -14,33 +14,22 @@ from suite.content import log
 from suite.content.db import Unhex, insert_into
 from suite.sheets.content import APP
 from suite.sheets.sync import copies, rows
-from suite.sheets.sync.contents import Contents
+from suite.sheets.sync.contents import Contents, beginning
 from suite.sheets.sync.labels import EVERYTHING
 from suite.sheets.sync.lists import Tabs, replayed
 from suite.sheets.sync.old_log import mark_moved
 from suite.sheets.sync.systems import new_sync_setting
 from suite.sheets.sync.tables import COLUMNS, DOC_TABLE
-from suite.sheets.sync.upgrades import APPLY_VERSION
 
 DELETE_PURGED = "suite.sheets.sync.starts.delete_purged"
-
-
-def empty() -> Contents:
-    """Answer the contents of a new sheet."""
-    return Contents("", 0, 0, APPLY_VERSION, 1, {0: copies.empty_copy()}, {})
 
 
 def start(node: str, contents: Contents) -> str:
     """Put a new sheet on the new sync with these contents, in the caller's transaction, and answer its id.
 
-    It goes on from their rev and browser number, so nothing new in it can get an id that the contents use. Its log in
-    the shared content layer is kept as a moved one, so that layer never opens or converts the sheet.
+    It goes on from their rev and browser number, so nothing new in it can get an id that the contents use.
     """
-    old = log.find(APP, node)
-    old_id = old.id if old else log.create(APP, node)
-    if not (old and old.mode == "moved") and not mark_moved(old_id, 0):
-        raise drive.DriveConflict(_("Only a new, empty sheet can start on the new sync"))
-
+    leave_old_log(node)
     doc = frappe._dict(id=frappe.generate_hash(length=20), lineage=secrets.token_hex(16))
     doc.head_chain = log.chain_seed(doc.lineage)
     stored = [rows.StoredChange(rev, packed, EVERYTHING) for rev, packed in contents.changes.items()]
@@ -68,13 +57,12 @@ def start(node: str, contents: Contents) -> str:
     return doc.id
 
 
-def restart(node: str, contents: Contents) -> None:
-    """Replace what a new sheet starts with, before anyone has opened it, in the caller's transaction."""
-    doc = rows.find_doc(node)
-    if doc:
-        delete_rows(doc.id)
-
-    start(node, contents)
+def leave_old_log(node: str) -> None:
+    """Keep the new sheet's log in the shared content layer as a moved one: that layer never opens or converts it."""
+    old = log.find(APP, node)
+    old_id = old.id if old else log.create(APP, node)
+    if not (old and old.mode == "moved") and not mark_moved(old_id, 0):
+        raise drive.DriveConflict(_("Only a new, empty sheet can start on the new sync"))
 
 
 def tabs_of(contents: Contents) -> Tabs:
@@ -82,7 +70,7 @@ def tabs_of(contents: Contents) -> Tabs:
 
     def copied_tabs(rev: int) -> Tabs | None:
         files = contents.copies.get(rev)
-        return copies.tabs_in(orjson.loads(gzip.decompress(files[0]))["head"]) if files else None
+        return copies.tabs_in(files[0]) if files else None
 
     applied = (orjson.loads(gzip.decompress(contents.changes[rev])) for rev in contents.applied_revs)
     return replayed(copied_tabs(contents.copy_rev) or {}, applied, copied_tabs)
@@ -132,7 +120,7 @@ def create_test_sheet(user: str, title: str = "New sync test") -> str:
 
     node = drive.create_document(home, f"{title} {frappe.generate_hash(length=6)}", content_doctype="Sheet")
     if setting == "test":
-        start(node, empty())
+        start(node, beginning(copies.empty_copy()))
 
     frappe.db.commit()
     return node

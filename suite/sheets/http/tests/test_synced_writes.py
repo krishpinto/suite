@@ -4,13 +4,13 @@ from frappe.installer import update_site_config
 
 from suite.sheets.content import agent
 from suite.sheets.http import routes
-from suite.sheets.http.tests.test_spreadsheet_writes import TestSpreadsheetWrites
+from suite.sheets.http.tests import test_spreadsheet_writes
 from suite.sheets.sync import node as node_child
 from suite.sheets.sync import rows
 from suite.sheets.sync.tests.support import OpenSheet, typed
 
 
-class TestSyncedWrites(OpenSheet, TestSpreadsheetWrites):
+class TestSyncedWrites(OpenSheet, test_spreadsheet_writes.TestSpreadsheetWrites):
     """The same calls on spreadsheets on the new sync. Those set to None read or write today's log themselves."""
 
     test_a_cell_under_a_merge_or_protected_is_named_and_left = None

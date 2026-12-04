@@ -9,6 +9,7 @@ import subprocess
 
 from suite.content import checker, convert
 from suite.sheets.content import CONVERTER_BUILD
+from suite.sheets.sync import upgrades
 
 HEAP_MB = 1024
 TIMEOUT_S = 240
@@ -31,11 +32,16 @@ def ask(header: dict, parts: list[bytes], timeout_s: float = TIMEOUT_S) -> dict:
         done = subprocess.run(
             [*command, str(bundle)], input=frames, capture_output=True, timeout=timeout_s, env={}, check=True
         )
-        return json.loads(done.stdout)
+        answer = json.loads(done.stdout)
     except subprocess.CalledProcessError as error:
         raise NodeFailed(f"exit {error.returncode}: {reason_in(error.stderr)}") from error
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         raise NodeFailed(type(error).__name__) from error
+
+    if answer.get("apply") != upgrades.APPLY_VERSION:
+        raise NodeFailed("the built converter is of another version")
+
+    return answer
 
 
 def reason_in(stderr: bytes) -> str:

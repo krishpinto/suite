@@ -18,7 +18,8 @@ from suite.sheets import fill_new_sheet
 from suite.sheets.drive import SPEC, docname_for_node
 from suite.sheets.http.tests.test_sync_routes import Tab
 from suite.sheets.http.tests.test_sync_routes import typed as changed
-from suite.sheets.sync import copy_jobs, followups, places, rows, starts, versions
+from suite.sheets.sync import copy_jobs, followups, imports, places, rows, starts, versions
+from suite.sheets.sync import node as node_child
 from suite.sheets.sync.tables import COLUMNS, DOC_TABLE
 from suite.sheets.sync.tests.support import OpenSheet, typed
 from suite.sheets.sync.tests.test_copy_jobs import HAS_NODE
@@ -56,6 +57,12 @@ class TestDriveActions(OpenSheet, IntegrationTestCase):
         copy_jobs.make_copy(self.doc_id)
         self.save(typed(A2="later"))
 
+    def run_asked(self) -> None:
+        """Run the calculation that was asked for last."""
+        [method, sheet] = places.request_calculation.call_args.args
+        frappe.get_attr(method)(sheet)
+        frappe.db.commit()
+
     def use(self, node: str) -> None:
         """Go on with another sheet."""
         self.node, self.doc_id = node, rows.find_doc(node).id
@@ -82,14 +89,22 @@ class TestDriveActions(OpenSheet, IntegrationTestCase):
         frappe.db.commit()
         self.save(typed(A1="", A2="", A3="after"))
         self.assertIsNone(versions.loadable_rev(self.node, seq))
-        [method, version] = places.request_calculation.call_args.args
-        frappe.get_attr(method)(version)
-        frappe.db.commit()
+        self.run_asked()
 
         self.assertEqual(self.save({"op": "load", "rev": versions.loadable_rev(self.node, seq)})["rev"], 4)
 
         copy_jobs.make_copy(self.doc_id)
         self.assertEqual(self.texts(), {"0.1": ["copied"], "0.2": ["later"]})
+
+    def test_a_version_made_ready_and_not_restored_leaves_the_next_saved_copy_alone(self):
+        seq = drive.take_version(self.node, kind="milestone", label="Before")
+        frappe.db.commit()
+        versions.loadable_rev(self.node, seq)
+        self.run_asked()
+
+        copy_jobs.make_copy(self.doc_id)
+
+        self.assertEqual((self.doc.copy_rev, self.doc.head_rev), (2, 2))
 
     def test_a_version_can_start_a_new_copy(self):
         seq = drive.take_version(self.node, kind="milestone", label="Before")
@@ -137,6 +152,13 @@ class TestDriveActions(OpenSheet, IntegrationTestCase):
         imported = drive.import_document(self.home, title, content_doctype="Sheet", from_node=file)
 
         frappe.db.commit()
+        tab = Tab(imported, OWNER, session_for(OWNER))
+        self.assertEqual(tab.ask("GET")[1], {"state": "preparing"})
+        with self.assertRaises(drive.DriveConflict):
+            drive.take_version(imported, kind="milestone", label="Too soon")
+
+        self.run_asked()
+        self.assertEqual(tab.ask("GET")[1]["state"], "live")
         self.use(imported)
         self.start_session()
         self.save(typed(A9="=D2+1"))
@@ -155,10 +177,26 @@ class TestDriveActions(OpenSheet, IntegrationTestCase):
         self.assertEqual(objects["merge"], {"range": ["0.4", "0.1", "0.5", "0.2"]})
         self.assertEqual(objects["freeze"], {"rows": 1, "cols": 0})
 
-    def test_a_sheet_made_with_cells_in_it_has_them_at_once(self):
+    def test_an_import_that_fails_says_so_and_can_be_tried_again(self):
+        node = drive.create_document(self.home, f"Failed {uuid.uuid4().hex[:8]}", content_doctype="Sheet")
+        fill_new_sheet(node, [["Budget"]], {})
+        frappe.db.commit()
+        self.addCleanup(frappe.cache.delete_value, imports.FAILED_KEY.format(node))
+        with patch.object(node_child, "ask", side_effect=node_child.NodeFailed("gone")):
+            self.run_asked()
+
+        self.assertEqual(imports.waiting_state(node), "failed")
+        frappe.cache.delete_value(imports.FAILED_KEY.format(node))
+        self.assertEqual(imports.waiting_state(node), "preparing")
+        self.run_asked()
+        self.use(node)
+        self.assertEqual(self.texts(), {"0.1": ["Budget"]})
+
+    def test_a_sheet_made_with_cells_in_it_gets_them(self):
         node = drive.create_document(self.home, f"Filled {uuid.uuid4().hex[:8]}", content_doctype="Sheet")
         fill_new_sheet(node, [["Budget", None], ["5", "=A2*2"]], {"A2": "number"})
         frappe.db.commit()
+        self.run_asked()
 
         self.use(node)
 

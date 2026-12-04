@@ -3,7 +3,7 @@ import { initSync } from '@ironcalc/wasm'
 
 import { agentRequest, type AgentRequest } from '../sync/agentRequest'
 import { importWorkbook } from '../sync/importWorkbook'
-import { nextCopy, packedFiles, unpacked, type CopyRequest } from '../sync/nextCopy'
+import { nextCopy, packedFiles, textIn, unpacked, type CopyRequest } from '../sync/nextCopy'
 import { APPLY_VERSION } from '../sync/version'
 import { agentAnswer, valuesAnswer, type AgentHeader } from './agent'
 import { readFrames } from './child-input'
@@ -26,9 +26,11 @@ const WASM_PAGE = 65_536
 
 const stdinChunks: Buffer[] = []
 
-function importedCopy([workbook]: readonly Buffer[]) {
-  if (!workbook) throw new Error('An import needs its workbook')
-  return { apply: APPLY_VERSION, files: packedFiles(importWorkbook(unpacked(workbook)).save(0)) }
+function importedCopy([file]: readonly Buffer[]) {
+  if (!file) throw new Error('An import needs its workbook')
+  const workbook = importWorkbook(unpacked(file))
+  const copy = workbook.save(0)
+  return { files: packedFiles(copy), html: textIn(workbook, copy) }
 }
 
 async function convertInput() {
@@ -61,8 +63,9 @@ async function convertInput() {
     : input.values
       ? await valuesAnswer(parts)
       : agentAnswer(input, parts)
+  const sync = usesSync && { ...copy, ...imported, apply: APPLY_VERSION }
   process.stdout.write(
-    JSON.stringify({ ...answer, ...agent, ...copy, ...imported, version: __CONVERTER_VERSION__ }),
+    JSON.stringify({ ...answer, ...agent, ...sync, version: __CONVERTER_VERSION__ }),
   )
 }
 

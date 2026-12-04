@@ -10,6 +10,7 @@ import json
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import NoReturn, cast
 
 import frappe
@@ -157,8 +158,12 @@ def in_turn(node: str, write: dict) -> int:
 def read(node: str) -> dict:
     """Answer each sheet's cells as typed, from A1 to its last used row, in the form a write takes."""
     check_readable(node)
-    if sync_rows.find_doc(node):
-        return {"sheets": synced(node, "read")["sheets"]}
+    doc = sync_rows.find_doc(node)
+    if doc:
+        try:
+            return {"sheets": synced(doc, "read")["sheets"]}
+        except node_child.NodeFailed:
+            raise no_answer() from None
 
     logged = logged_parts(node)
     return {"sheets": answered({"read": True}, logged.checkpoint, logged.rows)["sheets"]}
@@ -168,22 +173,20 @@ def values(node: str) -> dict:
     """Answer each sheet's cells as a tab shows them, in the typed read's shape: a formula as its result."""
     check_readable(node)
     doc = sync_rows.find_doc(node)
-    logged = None
     if doc:
         head = int(doc.head_rev)
+        work_out = partial(synced, doc, "values", VALUES_TIMEOUT_S)
     else:
         logged = logged_parts(node)
         head = logged.head
+        work_out = partial(asked, {"values": True}, logged.checkpoint, logged.rows, VALUES_TIMEOUT_S)
 
     too_heavy = TOO_HEAVY_KEY.format(node=node)
     if frappe.cache.get_value(too_heavy) == head:
         raise SheetsRefused(_(REASONS["too_heavy"]))
 
     try:
-        if logged is None:
-            answer = synced(node, "values", VALUES_TIMEOUT_S)
-        else:
-            answer = asked({"values": True}, logged.checkpoint, logged.rows, VALUES_TIMEOUT_S)
+        answer = work_out()
     except checker.CheckerBusy:
         raise no_answer() from None
     except (checker.CheckerFailed, node_child.NodeFailed) as failed:
@@ -202,21 +205,14 @@ def check_readable(node: str) -> None:
         raise drive.DriveNotFound(_("That spreadsheet was not found"))
 
 
-def synced(node: str, kind: str, timeout_s: float = node_child.TIMEOUT_S) -> dict:
+def synced(doc: frappe._dict, kind: str, timeout_s: float = node_child.TIMEOUT_S) -> dict:
     """Answer a read of a spreadsheet on the new sync; the child's failure stays NodeFailed when it ran."""
-    doc = sync_rows.find_doc(node)
-    if doc is None:
-        raise drive.DriveNotFound(_("That spreadsheet was not found"))
-
     try:
         _rev, answer = sync_agent.ask(doc.id, kind, timeout_s)
-    except LockTimeoutError:
+    except sync_agent.CellsRefused as refused:
+        refuse(refused.refused)
+    except (LockTimeoutError, CopyFailed):
         raise no_answer() from None
-    except CopyFailed:
-        raise no_answer() from None
-
-    if answer.get("refused"):
-        refuse(answer["refused"])
 
     return answer
 
@@ -236,6 +232,9 @@ def writable(node: str) -> None:
 def logged_parts(node: str) -> Logged:
     """Answer the spreadsheet's log as it stands."""
     log = content.find(APP, node)
+    if log and log.mode == "moved":
+        raise WriteBusy(_("This spreadsheet is not converted yet. Try again in a minute."))
+
     try:
         snapshot = log and content.read(APP, log.id)
     except ChainBroken:
@@ -308,6 +307,9 @@ def push(node: str, write: dict, *, is_new: bool = False) -> int:
         if reason == "paused" and refusal.body.get("reason") == "restoring":
             reason = "restoring"
 
+        if reason == "moved":
+            raise WriteBusy(_("This spreadsheet is not converted yet. Try again in a minute.")) from None
+
         if reason in PASSING:
             raise WriteBusy(reason, retry_ms=cast("int | None", refusal.body.get("retry_ms"))) from None
 
@@ -321,8 +323,10 @@ def push_synced(doc: frappe._dict, write: dict, *, is_new: bool) -> int:
     """Push `write` to a spreadsheet on the new sync."""
     check_carried(write)
     try:
-        return sync_agent.write(doc, write, refuse, is_new=is_new)
-    except sync_agent.Refused as refused:
+        return sync_agent.write(doc, write, is_new=is_new)
+    except sync_agent.CellsRefused as refused:
+        refuse(refused.refused)
+    except sync_agent.SaveRefused as refused:
         raise WriteRefused(str(refused)) from None
     except (sync_agent.Busy, content.Refusal):
         raise WriteBusy("busy") from None

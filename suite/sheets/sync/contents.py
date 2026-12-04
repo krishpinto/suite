@@ -43,6 +43,11 @@ class Contents:
         return [rev for rev in self.changes if rev not in self.voided]
 
 
+def beginning(files: list[bytes]) -> Contents:
+    """Answer the contents of a new sheet whose first saved copy is `files`."""
+    return Contents("", 0, 0, APPLY_VERSION, 1, {0: files}, {})
+
+
 def read(doc_id: str, *, bytes_max: int | None = None) -> Contents:
     """Read the sheet as the caller's transaction sees it, with at most `bytes_max` of changes but always the next one."""
     control, change = Table(DOC_TABLE), Table(CHANGE_TABLE)
@@ -84,11 +89,7 @@ def next_copy(contents: Contents, revs: Iterable[int] | None = None, *, only_try
     """Let the browser's code apply the changes to the copy: answers the next copy's files, or the change that failed."""
     revs = contents.applied_revs if revs is None else list(revs)
     request = {"rev": contents.rev, "revs": revs, "onlyTry": only_try}
-    answer = node.ask({"copy": request}, parts_of(contents, revs))["copy"]
-    if answer["apply"] != APPLY_VERSION:
-        raise CopyFailed("the built converter is of another version")
-
-    return answer
+    return node.ask({"copy": request}, parts_of(contents, revs))["copy"]
 
 
 def parts_of(contents: Contents, revs: Iterable[int]) -> list[bytes]:

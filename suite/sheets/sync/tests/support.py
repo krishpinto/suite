@@ -5,15 +5,14 @@ import secrets
 
 import frappe
 import orjson
-from frappe.query_builder import Table
 from frappe.utils import now_datetime
 
 from suite.content.db import Unhex, insert_into
 from suite.content.log import chain_seed
-from suite.sheets.sync import copies, reads, rows, saves
+from suite.sheets.sync import copies, reads, rows, saves, starts
 from suite.sheets.sync.ids import Line
 from suite.sheets.sync.lists import Tab, Tabs
-from suite.sheets.sync.tables import COLUMNS, DOC_TABLE
+from suite.sheets.sync.tables import DOC_TABLE
 from suite.sheets.sync.upgrades import APPLY_VERSION
 
 MAIN = {"id": "0.1", "name": "Sheet1", "alive": 1, "rows": [[0, 1, 500_000, 1]], "cols": [[0, 1, 8192, 1]]}
@@ -50,11 +49,7 @@ def add_sheet(node: str, tabs: list[dict] | None = None, lineage: str = "") -> s
 
 def delete_sheet(doc_id: str) -> None:
     """Delete what `add_sheet` made and everything saved to it."""
-    for name in COLUMNS:
-        table = Table(name)
-        key = table.id if name == DOC_TABLE else table.doc_id
-        frappe.qb.from_(table).delete().where(key == doc_id).run()
-
+    starts.delete_rows(doc_id)
     frappe.db.commit()
 
 

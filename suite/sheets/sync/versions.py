@@ -54,13 +54,19 @@ def prepare(version: str) -> None:
 
 def start_from_version(node: str, source: str, seq: int) -> None:
     """Put version `seq` of the sheet `source` in its new copy `node`, which nobody has opened to edit."""
+    contents = read_version(source, seq)
     doc = rows.find_doc(node)
-    session = frappe.qb.Table(SESSION_TABLE)
-    if doc is None or frappe.qb.from_(session).select(1).where(session.doc_id == doc.id).limit(1).run():
+    if doc is None:
         raise Refusal(409, "in_use")
 
-    contents = read_version(source, seq)
-    starts.restart(node, contents)
+    rows.lock_doc(doc.id)
+    session = frappe.qb.Table(SESSION_TABLE)
+    if frappe.qb.from_(session).select(1).where(session.doc_id == doc.id).limit(1).run():
+        frappe.db.rollback()
+        raise Refusal(409, "in_use")
+
+    starts.delete_rows(doc.id)
+    starts.start(node, contents)
     frappe.db.commit()
 
 

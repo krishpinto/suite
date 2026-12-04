@@ -4,9 +4,6 @@ Each call starts from the newest saved copy and every change after it, so it has
 saved as a browser's change is.
 """
 
-from collections.abc import Callable
-from typing import NoReturn
-
 import frappe
 import orjson
 from frappe.utils.synchronization import filelock
@@ -19,7 +16,15 @@ TRIES = 4
 PASSING = {"a", "b", "c", "d", "e", "behind", "epoch", "frame", "restore", "version"}
 
 
-class Refused(Exception):
+class CellsRefused(Exception):
+    """The browser's code refuses the request. `refused` says why, for its caller to word."""
+
+    def __init__(self, refused: dict) -> None:
+        super().__init__(refused["reason"])
+        self.refused = refused
+
+
+class SaveRefused(Exception):
     """The save refuses the write for good."""
 
 
@@ -31,25 +36,27 @@ def ask(doc_id: str, kind: str, timeout_s: float = node.TIMEOUT_S, **request: ob
     """Answer the sheet's rev and the child's reply to the agent's request on the sheet as it is now."""
     now = contents.read(doc_id)
     frappe.db.rollback()
-    request = {"revs": now.applied_revs, "kind": kind, **request}
+    header = {"agent": {"revs": now.applied_revs, "kind": kind, **request}}
     with filelock(LOCK, timeout=WAIT_S):
-        return now.rev, node.ask({"agent": request}, contents.parts_of(now, now.applied_revs), timeout_s)
+        answer = node.ask(header, contents.parts_of(now, now.applied_revs), timeout_s)
+
+    if "refused" in answer:
+        raise CellsRefused(answer["refused"])
+
+    return now.rev, answer
 
 
-def write(doc: frappe._dict, op: dict, refuse: Callable[[dict], NoReturn], *, is_new: bool = False) -> int:
+def write(doc: frappe._dict, op: dict, *, is_new: bool = False) -> int:
     """Save the agent's write as a change of the request's user, and answer the sheet's rev after it.
 
     The browser's code turns it into a change; when someone else's change is in its way, it does so again on the newest
-    sheet. `refuse` raises what the code refuses. In a sheet that `is_new`, the first tab added is the empty one it has.
+    sheet. In a sheet that `is_new`, the first tab added is the empty one it has.
     """
     user = frappe.session.user
     browser = saves.start_session(doc.id, frappe.generate_hash(length=32), user)
     for tried in range(TRIES):
         current = rows.load_doc(doc.id) or doc
         rev, answer = ask(doc.id, "write", write=op, browser=browser, isNew=is_new)
-        if answer.get("refused"):
-            refuse(answer["refused"])
-
         if not answer["ops"]:
             return rev
 
@@ -67,6 +74,6 @@ def write(doc: frappe._dict, op: dict, refuse: Callable[[dict], NoReturn], *, is
             return saved["rev"]
 
         if saved["refused"] not in PASSING:
-            raise Refused(saved["refused"])
+            raise SaveRefused(saved["refused"])
 
     raise Busy

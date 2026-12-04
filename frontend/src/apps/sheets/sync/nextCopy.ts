@@ -7,7 +7,6 @@ import type { SavedCopy } from './copy'
 import { fromFiles, type CopyFile } from './copyFiles'
 import { Line } from './ids'
 import type { Change } from './steps'
-import { APPLY_VERSION } from './version'
 import { SharedWorkbook } from './workbook'
 
 const FILE_CHARS = 2_000_000
@@ -19,9 +18,7 @@ export interface CopyRequest {
   onlyTry: boolean
 }
 
-type CopyAnswer = { apply: number } & (
-  { files: string[]; html: string } | { failed: number | null }
-)
+type CopyAnswer = { files: string[]; html: string } | { failed: number | null }
 
 export const unpacked = (part: Uint8Array) => JSON.parse(gunzipSync(part).toString())
 
@@ -71,7 +68,7 @@ function shownIn(workbook: SharedWorkbook, copy: SavedCopy): string {
   return hash.digest('hex')
 }
 
-function textIn(workbook: SharedWorkbook, copy: SavedCopy): string {
+export function textIn(workbook: SharedWorkbook, copy: SavedCopy): string {
   let chars = 0
   const asShown = workbook.dateOrder === 'dmy' ? copiedDayFirst : (text: string) => text
   const sheets = copy.head.tabs.flatMap((tab) => {
@@ -143,10 +140,10 @@ export function nextCopy(
   workbook.evaluate()
   for (const [i, packed] of changes.entries()) {
     const change: Change = unpacked(packed)
-    if (isBlamed(() => workbook.apply(change))) return { apply: APPLY_VERSION, failed: revs[i]! }
+    if (isBlamed(() => workbook.apply(change))) return { failed: revs[i]! }
   }
-  if (isBlamed(() => workbook.evaluate())) return { apply: APPLY_VERSION, failed: null }
-  if (onlyTry) return { apply: APPLY_VERSION, files: [], html: '' }
+  if (isBlamed(() => workbook.evaluate())) return { failed: null }
+  if (onlyTry) return { files: [], html: '' }
 
   const next = workbook.save(rev)
   const shown = shownIn(workbook, next)
@@ -159,5 +156,5 @@ export function nextCopy(
     JSON.stringify(again.save(rev)) === JSON.stringify(next) && shownIn(again, next) === shown
   if (!isSame) throw new Error('the saved copy does not open as the same sheet')
   again.free()
-  return { apply: APPLY_VERSION, files: packedFiles(next), html }
+  return { files: packedFiles(next), html }
 }

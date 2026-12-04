@@ -39,7 +39,15 @@ def take_owed_versions() -> None:
     """Every minute: take the automatic versions that were asked for, ten minutes apart for each sheet."""
     for doc_id, node in frappe.cache.hgetall(OWED_KEY).items():
         name = frappe.as_unicode(doc_id)
-        if rows.load_doc(name) is None or take_version(name, node):
+        try:
+            is_done = rows.load_doc(name) is None or take_version(name, node)
+            frappe.db.commit()
+        except Exception as failed:
+            frappe.db.rollback()
+            frappe.log_error(title="Sheets: no automatic version", message=f"{node}: {type(failed).__name__}")
+            is_done = True
+
+        if is_done:
             frappe.cache.hdel(OWED_KEY, name)
 
 
@@ -50,13 +58,7 @@ def take_version(doc_id: str, node: str) -> bool:
     if since and now_datetime() - since < EVERY:
         return False
 
-    try:
-        drive.take_version(node, kind="auto", actor=main_author(doc_id, since) or None)
-        frappe.db.commit()
-    except drive.DriveError as refused:
-        frappe.db.rollback()
-        frappe.log_error(title="Sheets: no automatic version", message=f"{node}: {type(refused).__name__}")
-
+    drive.take_version(node, kind="auto", actor=main_author(doc_id, since) or None)
     return True
 
 

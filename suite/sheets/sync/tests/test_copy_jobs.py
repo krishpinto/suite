@@ -10,7 +10,7 @@ from frappe.utils import now_datetime
 
 from suite.content import checker, convert
 from suite.sheets import content as sheets_content
-from suite.sheets.sync import contents, copies, copy_jobs, node, places, reads, rows, saves, upgrades
+from suite.sheets.sync import copies, copy_jobs, node, places, upgrades
 from suite.sheets.sync.tables import ensure_tables
 from suite.sheets.sync.tests.support import OpenSheet, add_sheet, delete_sheet, typed
 
@@ -149,7 +149,7 @@ class TestCopyJobs(SheetCase):
         self.save(typed(A1="one"))
         before = self.open()
         newer = upgrades.APPLY_VERSION + 1
-        with patch.object(upgrades, "APPLY_VERSION", newer), patch.object(contents, "APPLY_VERSION", newer):
+        with patch.object(upgrades, "APPLY_VERSION", newer):
             opened = self.open()
             self.assertEqual((opened["apply"], opened["epoch"]), (newer, before["epoch"] + 1))
             self.assertEqual((opened["copy"], opened["changes"]), (before["copy"], before["changes"]))
@@ -167,12 +167,7 @@ class TestCopySchedule(SheetCase):
             self.save(typed(A1=str(rev)))
 
         def ask(header: dict, _parts: list[bytes]) -> dict:
-            return {
-                "copy": {
-                    "apply": upgrades.APPLY_VERSION,
-                    **({"failed": None} if 5 in header["copy"]["revs"] else {"files": []}),
-                }
-            }
+            return {"copy": {"failed": None} if 5 in header["copy"]["revs"] else {"files": []}}
 
         with patch.object(node, "ask", ask), patch.object(copy_jobs.upkeep, "void") as void:
             copy_jobs.make_copy(self.doc_id)
@@ -181,8 +176,8 @@ class TestCopySchedule(SheetCase):
 
     def test_a_calculation_that_fails_only_once_takes_nothing_back(self):
         self.save(typed(A1="one"))
-        works = {"copy": {"apply": upgrades.APPLY_VERSION, "files": []}}
-        fails = {"copy": {"apply": upgrades.APPLY_VERSION, "failed": None}}
+        works = {"copy": {"files": []}}
+        fails = {"copy": {"failed": None}}
         with (
             patch.object(node, "ask", side_effect=[fails, works]),
             patch.object(copy_jobs.upkeep, "void") as void,
