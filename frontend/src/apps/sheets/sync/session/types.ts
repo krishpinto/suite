@@ -104,15 +104,14 @@ export type EditResult =
 export type Trouble =
   | 'offline'
   | 'signed-out'
+  | 'stale-session'
   | 'locked'
   | 'other-user'
   | 'lost-edit'
   | 'lost-read'
-  | 'view-only'
   | 'too-many-cells'
   | 'new-version'
   | 'moved'
-  | 'not-kept'
 
 export interface SessionStatus {
   canEdit: boolean
@@ -121,6 +120,7 @@ export interface SessionStatus {
   saving: 'saved' | 'saving' | 'unsent'
   isBehind: boolean
   isKeptOnDevice: boolean
+  isOpenedOffline: boolean
   canUndo: boolean
   canRedo: boolean
   trouble: Trouble | null
@@ -159,7 +159,7 @@ export interface SheetSession {
   readonly workbook: SharedWorkbook
   readonly status: SessionStatus
   listen(events: SessionEvents): () => void
-  newIds(count: number): Run
+  newIds(count: number): Run | null
   edit(edits: Edit | readonly Edit[], memo?: unknown): EditResult
   begin(): void
   finish(memo?: unknown): EditResult
@@ -199,7 +199,7 @@ export interface RoomKeys {
 
 export type LiveEvent =
   | { kind: 'changes' | 'access'; message: unknown }
-  | { kind: 'online' | 'offline' | 'joined' | 'visible' }
+  | { kind: 'online' | 'offline' | 'joined' | 'left' | 'visible' }
 
 export interface SessionHost {
   node: string
@@ -237,6 +237,3 @@ export interface SheetPresence {
   onChange(listener: () => void): () => void
   close(): void
 }
-
-export type NoticeText = (notice: Notice) => string
-export type TroubleText = (trouble: Trouble, status: SessionStatus) => string

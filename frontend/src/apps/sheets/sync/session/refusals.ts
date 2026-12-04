@@ -1,0 +1,36 @@
+import { reasonOf, type Reply } from './opening'
+import type { Unsent } from './replica'
+import type { NoticeKind, Trouble } from './types'
+
+export const REOPENS = new Set(['lineage', 'session', 'epoch'])
+
+const REFUSED: Readonly<Record<string, NoticeKind>> = {
+  size: 'too-large',
+  malformed: 'refused',
+  v: 'refused',
+  frame: 'refused',
+  id: 'refused',
+  old: 'too-old',
+  was: 'renamed',
+  'last-tab': 'last-tab',
+  copy: 'no-version',
+  grid: 'grid-full',
+}
+
+export function refusalKind(reason: string, { form }: Unsent): NoticeKind | null {
+  if (reason !== 'name') return REFUSED[reason] ?? null
+  const choosesName = form.some(
+    (step) => step.op === 'restore' || (step.op === 'tab' && 'mayRename' in step && step.mayRename),
+  )
+  return choosesName ? null : 'name-taken'
+}
+
+export function troubleOf(reply: Reply, lost: Trouble): Trouble | null {
+  const reason = reasonOf(reply)
+  if (reason === 'signed_out') return 'signed-out'
+  if (reason === 'locked') return 'locked'
+  if (reason === 'user_changed') return 'other-user'
+  if (reason === 'stale_session') return 'stale-session'
+  if (reply.status === 409 && (reason === 'old' || reason === 'moved')) return 'moved'
+  return reply.status === 403 || reply.status === 404 ? lost : null
+}
