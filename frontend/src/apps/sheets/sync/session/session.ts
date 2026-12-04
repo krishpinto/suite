@@ -158,6 +158,7 @@ export class Session implements SheetSession {
   private readonly device: Device | null
   private readonly copies: Map<number, SavedCopy>
   private readonly listeners = new Set<SessionEvents>()
+  private readonly unheard: Notice[] = []
   private readonly locks: HeldLock[] = []
   private readonly closing = new AbortController()
   private readonly stored = new Map<string, Pick<Unsent, 'from' | 'seq'>>()
@@ -175,7 +176,6 @@ export class Session implements SheetSession {
   private isActing = false
   private isStale = false
   private retryAt = 0
-  private failedRev = -1
   private recalculatedAt = 0
   private textsRev = -1
   private pushing: Promise<void> | null = null
@@ -194,10 +194,9 @@ export class Session implements SheetSession {
     this.isOpenedOffline = isOffline
     this.place = placeOf(opening)
     this.head = opening.head
-    this.replica = this.newReplica(opening.copy)
+    this.replica = this.openReplica(opening)
     if (opening.apply !== APPLY_VERSION) this.trouble = 'new-version'
     if (filledCells(opening.copy) > CELLS_MAX) this.trouble = 'too-many-cells'
-    this.replica.receive(opening.changes)
     this.recalculate()
     if (!isOffline) this.keepCopy(opening)
     this.join(opening.rooms)
@@ -213,6 +212,17 @@ export class Session implements SheetSession {
       updated: (update: SheetUpdate) => this.updated(update),
     }
     return new Replica(badRev === undefined ? options : { ...options, badRev })
+  }
+
+  private openReplica({ copy, changes }: Pick<Opening, 'copy' | 'changes'>): Replica {
+    const replica = this.newReplica(copy)
+    replica.receive(changes)
+    if (!replica.hasFailed) return replica
+    const badRev = replica.rev + 1
+    replica.free()
+    const stopped = this.newReplica(copy, badRev)
+    stopped.receive(changes)
+    return stopped
   }
 
   async start(): Promise<void> {
@@ -249,6 +259,7 @@ export class Session implements SheetSession {
 
   listen(events: SessionEvents): () => void {
     this.listeners.add(events)
+    for (const notice of this.unheard.splice(0)) events.noticed?.(notice)
     return () => this.listeners.delete(events)
   }
 
@@ -337,6 +348,7 @@ export class Session implements SheetSession {
     const reason = KEPT[kind]
     if (unsent && reason) this.setAside([unsent], reason)
     const notice: Notice = { kind, action, cells }
+    if (!this.listeners.size) this.unheard.push(notice)
     this.each((events) => events.noticed?.(notice))
   }
 
@@ -551,7 +563,11 @@ export class Session implements SheetSession {
   }
 
   private pull(): void {
-    if (this.closing.signal.aborted || this.reopening) return
+    if (this.closing.signal.aborted) return
+    if (this.reopening) {
+      this.later('pull', HOLE_MS, () => this.pull())
+      return
+    }
     this.pulling ??= this.pullChanges()
       .catch((error: unknown) => this.pullFailed(error))
       .finally(() => {
@@ -611,8 +627,7 @@ export class Session implements SheetSession {
 
   private poll(): void {
     this.later('poll', POLL_MS, () => {
-      const isBehind = this.replica.knownRev < this.head
-      if (!this.isJoined || isBehind) this.pull()
+      if (!this.isJoined || this.replica.rev < this.head) this.pull()
       this.poll()
     })
   }
@@ -643,10 +658,14 @@ export class Session implements SheetSession {
   }
 
   private heardChanges(message: unknown): void {
-    if (!message || typeof message !== 'object' || this.reopening) return
+    if (!message || typeof message !== 'object') return
     if (!('lineage' in message && 'epoch' in message && 'head' in message)) return
     const { lineage, epoch, head } = message
     if (lineage !== this.place.lineage || typeof head !== 'number') return
+    if (this.reopening) {
+      this.later('pull', HOLE_MS, () => this.pull())
+      return
+    }
     if (epoch !== this.place.epoch) {
       this.reopen()
       return
@@ -733,14 +752,11 @@ export class Session implements SheetSession {
 
   private replaceReplica(opening: Opening, since: SavedChange[] | null): void {
     const old = this.replica
-    const badRev = old.hasFailed && this.failedRev === old.rev ? old.rev + 1 : undefined
-    if (old.hasFailed) this.failedRev = old.rev
     const saved = old.save()
     this.place = placeOf(opening)
     this.head = opening.head
-    this.replica = this.newReplica(opening.copy, badRev)
+    this.replica = this.openReplica(opening)
     if (old.sender === this.own) this.replica.continueFrom(old)
-    this.replica.receive(opening.changes)
     this.replica.adopt(saved, since?.filter(({ rev }) => rev > saved.rev) ?? null)
     old.free()
     this.recalculate()

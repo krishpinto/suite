@@ -23,7 +23,8 @@ import { TestServer, type Push } from './server'
 
 const COPY_EVERY = 25
 const PAGE = 30
-const ENOUGH_MS = 120_000
+const ENOUGH_MS = 400_000
+const ROOMS = { keys: ['room'], epoch_seconds: 150 }
 const EVENTS_MAX = 60_000
 const WARM_UP_MS = 1
 const LOST = new TypeError('Failed to fetch')
@@ -89,6 +90,7 @@ class Person {
   session: Session | null = null
   isOnline = true
   cut = 0
+  private life = 0
   readonly notices: Notice[] = []
   private readonly device = new MemoryDevice()
   private readonly luck: Luck
@@ -114,12 +116,12 @@ class Person {
   }
 
   async open(): Promise<void> {
-    const { cut } = this
+    const life = ++this.life
     const host: SessionHost = {
       node: 'sheet',
       user: this.name,
       isOnline: this.isOnline,
-      request: (request) => this.request(request, () => this.cut === cut || this.isOnline),
+      request: (request) => this.request(request, () => this.life === life),
       joinRooms: () => {},
     }
     const opened = await openSession(host, this.device)
@@ -140,20 +142,21 @@ class Person {
     const { cut } = this
     const isLost = this.luck() < 0.5
     return new Promise((resolve, reject) => {
-      const fail = () => clock.after(1, () => reject(LOST))
+      const fail = () => clock.after(1, () => isOpen() && reject(LOST))
       if (!this.isOnline) {
         fail()
         return
       }
       clock.after(this.delay(), () => {
         if (cut !== this.cut && isLost) {
-          if (isOpen()) fail()
+          fail()
           return
         }
         const answer = this.world.serve(request, this.name)
         clock.after(this.delay(), () => {
+          if (!isOpen()) return
           if (cut === this.cut) resolve(answer)
-          else if (isOpen()) reject(LOST)
+          else reject(LOST)
         })
       })
     })
@@ -190,7 +193,7 @@ class Person {
   hear(message: unknown): void {
     const { clock } = this.world
     const { cut } = this
-    if (!this.script.isSure && this.luck() < 0.02) return
+    if (!this.isOnline || (!this.script.isSure && this.luck() < 0.02)) return
     clock.after(this.delay(), () => {
       if (cut === this.cut) this.session?.heard({ kind: 'changes', message })
     })
@@ -216,7 +219,7 @@ class Person {
     this.observe()
     this.world.say(`${this.name} reloads with ${session.replica.unsent.length} unsent`)
     this.session = null
-    this.cut++
+    this.life++
     session.stop()
     session.replica.free()
     const open = () =>
@@ -278,7 +281,8 @@ export class World {
     })
     const { server } = this
     const { epoch, head, lineage, apply } = server
-    const place = { state: 'live', lineage, epoch, apply, head, rooms: null }
+    const rooms = { ...ROOMS, epoch: 0, server_time: 0 }
+    const place = { state: 'live', lineage, epoch, apply, head, rooms }
     if (request.address === 'open') {
       const copy = Math.max(...this.copies.keys())
       const changes = server.changes(copy).slice(0, PAGE)

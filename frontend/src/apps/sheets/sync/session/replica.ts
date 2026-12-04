@@ -670,6 +670,11 @@ export class Replica {
       const isOwn = this.senders.some(({ browser }) => browser === session)
       if (!isOwn && rev > saved.textsRev) this.tellDeleted(change, lists, false)
       if (landed) away.push({ one: landed, at: rev })
+      if (change.change.ops.some((step) => step.op === 'load'))
+        for (const undo of held.filter(({ one }) => one.kind !== 'edit')) {
+          held.splice(held.indexOf(undo), 1)
+          tell('cant-undo', undo.one)
+        }
       for (const step of change.change.ops) {
         const next = listsAfter(lists, step, this.oldTabs)
         if (movesForms(step)) {
