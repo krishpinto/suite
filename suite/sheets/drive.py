@@ -328,7 +328,12 @@ def import_started(file_node: str, node: str) -> str:
 
 
 def duplicate_started(source_docname: str, node: str) -> str:
-    """Copy one sheet under a new node, onto the sync that the source is on."""
+    """Copy one sheet under a new node, onto the sync that the source is on. One that waits for its cells waits in both."""
+    if imports.is_waiting(node_of(source_docname) or ""):
+        docname = duplicate(source_docname, node)
+        imports.wait(node)
+        return docname
+
     source = synced_doc(source_docname)
     if source is None:
         return _LOGGED_SPEC.duplicate(source_docname, node)
