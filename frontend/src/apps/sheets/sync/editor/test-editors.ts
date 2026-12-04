@@ -70,7 +70,6 @@ export class Sheet {
     return {
       node: 'sheet',
       user,
-      isOnline: this.isOnline,
       request: (request) => this.request(request),
       joinRooms: () => {},
       listen: (heard) => {

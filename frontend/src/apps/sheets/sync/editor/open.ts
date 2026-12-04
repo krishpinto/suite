@@ -65,8 +65,8 @@ export async function openEditorSync(options: OpenEditorOptions): Promise<Opened
       else if (sync) sync.heard(message)
       else early.push(message)
     })
-    const { node, user, isOnline } = host
-    link.post({ kind: 'open', host: { node, user, isOnline } })
+    const { node, user } = host
+    link.post({ kind: 'open', host: { node, user } })
   }).catch((error: unknown) => {
     link.close()
     throw error

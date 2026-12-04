@@ -49,7 +49,7 @@ export interface Shown {
 }
 
 export type ToWorker =
-  | { kind: 'open'; host: Pick<SessionHost, 'node' | 'user' | 'isOnline'> }
+  | { kind: 'open'; host: Pick<SessionHost, 'node' | 'user'> }
   | { kind: 'openVersion'; bytes: Uint8Array<ArrayBuffer> }
   | { kind: 'compare'; bytes: Uint8Array<ArrayBuffer>; now: Uint8Array<ArrayBuffer> }
   | { kind: 'client'; message: unknown }

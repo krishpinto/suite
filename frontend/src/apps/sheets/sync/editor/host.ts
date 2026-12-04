@@ -57,7 +57,7 @@ export class SyncHost {
     else if (this.session) await this.run(this.session, message)
   }
 
-  private async start(page: Pick<SessionHost, 'node' | 'user' | 'isOnline'>): Promise<void> {
+  private async start(page: Pick<SessionHost, 'node' | 'user'>): Promise<void> {
     const opened = await this.open({
       ...page,
       request: (request) =>
