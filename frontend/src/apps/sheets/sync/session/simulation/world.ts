@@ -9,6 +9,7 @@ import { openSession, type Session } from '../session'
 import type { Notice, SessionHost, SyncAnswer, SyncRequest } from '../types'
 import { Clock } from './clock'
 import { MemoryDevice } from './device'
+import { answerRequest } from './http'
 import { Judge, type Failure } from './judge'
 import {
   act,
@@ -22,9 +23,7 @@ import {
 import { TestServer, type Push } from './server'
 
 const COPY_EVERY = 25
-const PAGE = 30
 const ENOUGH_MS = 400_000
-const ROOMS = { keys: ['room'], epoch_seconds: 150 }
 const EVENTS_MAX = 60_000
 const WARM_UP_MS = 1
 const LOST = new TypeError('Failed to fetch')
@@ -275,31 +274,7 @@ export class World {
   }
 
   serve(request: SyncRequest, who: string): SyncAnswer {
-    const answer = (status: number, body: unknown): SyncAnswer => ({
-      status,
-      bytes: new TextEncoder().encode(JSON.stringify(body)),
-    })
-    const { server } = this
-    const { epoch, head, lineage, apply } = server
-    const rooms = { ...ROOMS, epoch: 0, server_time: 0 }
-    const place = { state: 'live', lineage, epoch, apply, head, rooms }
-    if (request.address === 'open') {
-      const copy = Math.max(...this.copies.keys())
-      const changes = server.changes(copy).slice(0, PAGE)
-      return answer(200, { ...place, copy, can_write: true, changes })
-    }
-    if (request.address === 'pull') {
-      const after = request.after ?? 0
-      if (after < server.trimmed || after > head) return answer(200, { state: 'rebuild' })
-      return answer(200, { ...place, changes: server.changes(after).slice(0, PAGE) })
-    }
-    if (request.address === 'copy') {
-      const copy = this.copies.get(request.rev ?? 0)
-      return copy ? answer(200, { files: 1, ...copy }) : answer(404, { collab: 'not_found' })
-    }
-    const body = JSON.parse(new TextDecoder().decode(request.body))
-    if (request.address === 'session') return answer(200, { browser: server.session(body.sid) })
-    return answer(200, this.push(body, who))
+    return answerRequest(request, this.server, this.copies, (push) => this.push(push, who))
   }
 
   private push(push: Push, who: string) {
