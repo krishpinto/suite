@@ -1,28 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { makeStores } from '../../collab/test-tabs'
-import { createSheetValues } from '../../engine/sheet-values'
-import type { SortFilterSnapshot } from '../../engine/sortFilter'
 import { Lists } from '../lists'
 import type { Step } from '../steps'
 import { TestWorkbook } from '../test-workbook'
 import { ObjectIds, readObjects } from './storeObjects'
+import { allStores, type AllStores } from './test-editors'
 import { writeObjects } from './writeObjects'
 
-function allStores() {
-  let filters: SortFilterSnapshot = {}
-  return {
-    ...makeStores(),
-    sortFilter: {
-      snapshot: () => structuredClone(filters),
-      restore: (next: SortFilterSnapshot) => (filters = next),
-    },
-    hiddenGridlines: createSheetValues<boolean>(),
-    tabColors: createSheetValues<string>(),
-  }
-}
-
-type AllStores = ReturnType<typeof allStores>
+vi.mock('frappe-ui', () => ({ toast: {} }))
 
 function fill(stores: AllStores) {
   stores.comments.addReply('B2', { author: 'a@x.in', name: 'A', text: 'Check', ts: 1 }, 'Main')

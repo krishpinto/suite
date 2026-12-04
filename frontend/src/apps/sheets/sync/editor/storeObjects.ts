@@ -185,11 +185,11 @@ function ruleValue(tab: Tab, rule: CfRule, order: number): ObjectValue | null {
   return value
 }
 
-const VIEW_SETTINGS = [
+const VIEW_SETTINGS: readonly [ObjectType, Readonly<Record<string, string>>][] = [
   ['freeze', { rows: 'freezeRows', cols: 'freezeCols' }],
   ['defaultSize', { row: 'defaultRowH', col: 'defaultColW' }],
   ['extent', { rows: 'totalRows', cols: 'totalCols' }],
-] as const
+]
 
 function viewSettings(view: unknown): [ObjectType, ObjectValue][] {
   if (!isRecord(view)) return []
