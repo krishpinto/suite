@@ -227,7 +227,9 @@ class TestMovedSheet(IntegrationTestCase):
         self.assertTrue(mark_moved(self.doc_id, 0))
 
     def test_only_a_settled_sheet_can_be_marked_moved(self):
-        content.write(APP, self.node, type_in("one"))
+        with patch.object(scheduling, "enqueue"):
+            content.write(APP, self.node, type_in("one"))
+
         self.assertFalse(mark_moved(self.doc_id, 1), "not compacted")
         jobs.compact(APP, self.doc_id)
         self.assertFalse(mark_moved(self.doc_id, 2), "another head")
