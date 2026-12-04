@@ -21,7 +21,7 @@ from suite.content.http.routes import (
     json_response,
 )
 from suite.sheets.content import APP
-from suite.sheets.sync import reads, rows, saves
+from suite.sheets.sync import copies, reads, rows, saves, versions
 
 SID = re.compile(r"[0-9a-f]{32}")
 REV = re.compile(r"[0-9]{1,15}")
@@ -69,6 +69,38 @@ SYNC_ROUTES = (
         stream=True,
         kind="mutation",
         public_name="sync.startSession",
+    ),
+    Route(
+        "GET",
+        "{node}/sync/copy/{rev}/{file}",
+        "sync_copy_get",
+        allow_guest=True,
+        errors=DRIVE_ERRORS,
+        stream=True,
+        kind="query",
+        public_name="sync.copyFile",
+    ),
+    Route(
+        "POST",
+        "{node}/sync/versions/{seq}",
+        "sync_version_post",
+        allow_guest=True,
+        errors=DRIVE_ERRORS,
+        output=dict[str, int | None],
+        stream=True,
+        kind="mutation",
+        public_name="sync.prepareVersion",
+    ),
+    Route(
+        "POST",
+        "{node}/sync/versions/{source}/{seq}",
+        "sync_copied_version_post",
+        allow_guest=True,
+        errors=DRIVE_ERRORS,
+        output=dict[str, bool],
+        stream=True,
+        kind="mutation",
+        public_name="sync.startFromVersion",
     ),
 )
 
@@ -124,6 +156,55 @@ def sync_session_post(node: str) -> Response:
         return json_response(200, {"browser": saves.start_session(doc.id, sid, frappe.session.user)})
     except Refusal as refusal:
         return json_response(refusal.status, refusal.body)
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+def sync_copy_get(node: str, rev: str, file: str) -> Response:
+    """Answer one gzipped JSON file of the saved copy at `rev`."""
+    try:
+        doc = authorized_doc(node, drive.READ)
+        if not REV.fullmatch(rev) or not REV.fullmatch(file):
+            raise Refusal(400, "malformed")
+
+        packed = copies.load_file(doc.id, int(rev), int(file))
+        if packed is None:
+            raise Refusal(404, "not_found")
+
+        response = Response(packed, mimetype="application/json")
+        response.content_encoding = "gzip"
+        return response
+    except Refusal as refusal:
+        return json_response(refusal.status, refusal.body)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def sync_version_post(node: str, seq: str) -> Response:
+    """Answer the rev to load version `seq` by, or null while it is made ready: ask again in a moment."""
+    try:
+        authorized_doc(node, drive.EDIT)
+        return json_response(200, {"rev": versions.loadable_rev(node, version_number(seq))})
+    except Refusal as refusal:
+        return json_response(refusal.status, refusal.body)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def sync_copied_version_post(node: str, source: str, seq: str) -> Response:
+    """Put version `seq` of the sheet `source` in its new copy `node`."""
+    try:
+        authorized_doc(node, drive.EDIT)
+        authorized_doc(source, drive.READ)
+        versions.start_from_version(node, source, version_number(seq))
+        return json_response(200, {"started": True})
+    except Refusal as refusal:
+        return json_response(refusal.status, refusal.body)
+
+
+def version_number(seq: str) -> int:
+    """Read a version's number from the address."""
+    if not REV.fullmatch(seq):
+        raise Refusal(400, "malformed")
+
+    return int(seq)
 
 
 def authorized_doc(node: str, role: int) -> frappe._dict:

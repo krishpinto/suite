@@ -9,7 +9,8 @@ import hashlib
 
 import frappe
 import orjson
-from frappe.query_builder import Table
+from frappe.query_builder import Order, Table
+from frappe.query_builder.functions import Length, Sum
 
 from suite.content.db import Unhex
 from suite.sheets.sync.ids import NEW_TAB, Line
@@ -47,13 +48,48 @@ def empty_copy() -> list[bytes]:
     return [gzip.compress(orjson.dumps({"files": 1, "head": EMPTY_HEAD, "chunks": {}}), mtime=0)]
 
 
-def insert_copy(doc_id: str, rev: int, files: list[bytes]) -> None:
+def store_copy(doc_id: str, rev: int, files: list[bytes]) -> None:
     """Write a copy's files in the caller's transaction, each in a statement of its own."""
     columns = ("doc_id", "rev", "chunk", "sha256", "gz")
     for number, packed in enumerate(files):
         sha256 = Unhex(hashlib.sha256(packed).hexdigest())
         values = (doc_id, rev, number, sha256, Unhex(packed.hex()))
         frappe.qb.into(Table(COPY_TABLE)).columns(*columns).insert(*values).run()
+
+
+def delete_copies(doc_id: str, revs: list[int]) -> None:
+    """Delete the copies at `revs`."""
+    copy = Table(COPY_TABLE)
+    if revs:
+        frappe.qb.from_(copy).delete().where(copy.doc_id == doc_id).where(copy.rev.isin(revs)).run()
+
+
+def copy_revs(doc_id: str) -> list[int]:
+    """Answer the revs of the sheet's copies, newest first."""
+    copy = Table(COPY_TABLE)
+    query = frappe.qb.from_(copy).select(copy.rev).where(copy.doc_id == doc_id).where(copy.chunk == 0)
+    return [int(rev) for (rev,) in query.orderby(copy.rev, order=Order.desc).run()]
+
+
+def size_of(doc_id: str, rev: int) -> int:
+    """Answer how many bytes the copy at `rev` takes."""
+    copy = Table(COPY_TABLE)
+    query = frappe.qb.from_(copy).select(Sum(Length(copy.gz))).where(copy.doc_id == doc_id)
+    return int(query.where(copy.rev == rev).run()[0][0] or 0)
+
+
+def load_files(doc_id: str, rev: int) -> list[bytes]:
+    """Load every gzipped file of the copy at `rev`, checked against what was written; none without such a copy."""
+    copy = Table(COPY_TABLE)
+    query = frappe.qb.from_(copy).select(copy.gz, copy.sha256).where(copy.doc_id == doc_id)
+    files = []
+    for packed, sha256 in query.where(copy.rev == rev).orderby(copy.chunk).run():
+        if hashlib.sha256(packed).digest() != bytes(sha256):
+            raise ValueError(f"The saved copy of {doc_id} at {rev} is damaged")
+
+        files.append(bytes(packed))
+
+    return files
 
 
 def load_file(doc_id: str, rev: int, number: int) -> bytes | None:

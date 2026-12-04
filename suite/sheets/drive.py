@@ -64,6 +64,7 @@ import json
 import math
 import re
 import zipfile
+from typing import IO
 
 import frappe
 from frappe import _
@@ -76,7 +77,7 @@ from suite.sheets.doctype.sheet.storage import (
     decode_sheets_data,
     encode_sheets_data,
 )
-from suite.sheets.sync import reads, starts
+from suite.sheets.sync import contents, reads, rows, starts
 from suite.sheets.sync.systems import new_sync_setting
 from suite.sheets.time_zone import user_time_zone
 
@@ -307,20 +308,56 @@ def access_changed(node: str) -> None:
 _LOGGED_SPEC = with_content(_ROW_SPEC)
 
 
-def create_document(node: str) -> str:
+def create_started(node: str) -> str:
     """Insert one empty sheet bound to `node`, on the new sync when the site puts new sheets there."""
     docname = _LOGGED_SPEC.create_empty(node)
     if new_sync_setting() == "new":
-        starts.start_empty(node)
+        starts.start(node, starts.empty())
 
     return docname
+
+
+def duplicate_started(source_docname: str, node: str) -> str:
+    """Copy one sheet under a new node, onto the sync that the source is on."""
+    source = rows.find_doc(node_of(source_docname) or "")
+    if source is None:
+        return _LOGGED_SPEC.duplicate(source_docname, node)
+
+    docname = _LOGGED_SPEC.create_empty(node)
+    starts.start(node, contents.read(source.id))
+    return docname
+
+
+def versioned_bytes(docname: str) -> tuple[IO[bytes], str]:
+    """Answer the sheet as it is now, in the form of the sync it is on, for Drive to keep as a version."""
+    doc = rows.find_doc(node_of(docname) or "")
+    if doc is None:
+        return _LOGGED_SPEC.version_bytes(docname)
+
+    return io.BytesIO(contents.to_file(contents.read(doc.id))), VERSION_MIME
+
+
+def purge_started(docname: str) -> None:
+    """Delete the sheet and everything both syncs have of it."""
+    starts.purge(node_of(docname) or "")
+    _LOGGED_SPEC.on_purge(docname)
+
+
+def threads_changed(node: str) -> None:
+    """Tell the sheet's open tabs, on either sync, to read its comment threads again."""
+    logged.threads_changed(APP, node)
+    reads.announce_threads(node)
 
 
 SPEC = dataclasses.replace(
     _LOGGED_SPEC,
     export=None,
     remap_media=None,
-    create_empty=create_document,
+    create_empty=create_started,
+    duplicate=duplicate_started,
+    version_bytes=versioned_bytes,
+    on_purge=purge_started,
+    threads_changed=threads_changed,
     access_changed=access_changed,
 )
 
