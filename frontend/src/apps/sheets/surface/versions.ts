@@ -70,7 +70,7 @@ export async function copyFromVersion(
   if (isOnNewSync(bytes)) {
     const copy = await session.copy(folder, title)
     const { fillCopy } = await import('../sync/editor/versions')
-    await fillCopy(copy.name, session.nodeId, version).catch(() => discardCopy(copy.name))
+    await fillCopy(session, copy.name, version).catch(() => discardCopy(copy.name))
     return { name: copy.name, title: copy.title }
   }
   const stored = await readStoredVersion(bytes)

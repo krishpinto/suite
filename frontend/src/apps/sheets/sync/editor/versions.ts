@@ -1,5 +1,8 @@
-import { api, client as server } from '@/api'
+import type { CollabSession } from '@/platform/collab'
+import { getCookieSessionUser } from '@/platform/session'
+import { createTransport, type Operation } from '@/platform/transport'
 
+import { api } from '../../client/generated'
 import type { ChangedCell } from '../../collab/changes'
 import type { GlueStores } from '../../collab/stores'
 import type { WorkbookClient, WorkerPort } from '../../core/client'
@@ -7,6 +10,7 @@ import { EditorSync } from './editorSync'
 import type { FromWorker } from './messages'
 import type { WorkerLink } from './open'
 import { isEditorStores, spawn } from './start'
+import { isRecord } from './values'
 
 type Answer<Kind extends FromWorker['kind']> = Extract<FromWorker, { kind: Kind }>
 type Bytes = Uint8Array<ArrayBuffer>
@@ -74,19 +78,35 @@ export async function showVersion(
   return { isDayFirst: sync.isDayFirst }
 }
 
-const noBody = () => new Blob([])
+interface Page {
+  nodeId: string
+  credentials: CollabSession['credentials']
+}
 
-export async function preparedRev(node: string, version: number): Promise<number> {
+async function ask(
+  { credentials }: Page,
+  operation: Operation,
+  input: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const transport = createTransport({ fetch: (url, init) => credentials.fetch(String(url), init) })
+  const options = { headers: { 'X-Expected-User': getCookieSessionUser() ?? 'Guest' } }
+  const { status, bytes } = await transport.requestBytes(operation, input, options)
+  const answer: unknown = JSON.parse(new TextDecoder().decode(bytes))
+  if (status !== 200 || !isRecord(answer)) throw new Error(`The server answered ${status}`)
+  return answer
+}
+
+export async function preparedRev(page: Page, version: number): Promise<number> {
+  const input = { node: page.nodeId, seq: String(version) }
   for (let tries = 0; tries < PREPARE_TRIES; tries++) {
-    const input = { node, seq: String(version), chunk: noBody() }
-    const { rev } = await server.mutation(api.sheets.sync.prepareVersion, input)
+    const { rev } = await ask(page, api.sync.prepareVersion, input)
     if (typeof rev === 'number') return rev
     await new Promise((resolve) => setTimeout(resolve, PREPARE_MS))
   }
   throw new Error('The version was not ready in time')
 }
 
-export async function fillCopy(copy: string, source: string, version: number): Promise<void> {
-  const input = { node: copy, source, seq: String(version), chunk: noBody() }
-  await server.mutation(api.sheets.sync.startFromVersion, input)
+export async function fillCopy(page: Page, copy: string, version: number): Promise<void> {
+  const input = { node: copy, source: page.nodeId, seq: String(version) }
+  await ask(page, api.sync.startFromVersion, input)
 }

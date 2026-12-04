@@ -39,7 +39,7 @@ export async function openNewSync({
   if (!isEditorStores(stores)) throw new TypeError('The editor has no formats')
   const host = pageHost(session)
   const prepareVersion = async (version: number) =>
-    (await import('./versions')).preparedRev(session.nodeId, version)
+    (await import('./versions')).preparedRev(session, version)
   const opened = await openEditorSync({ ...options, stores, host, prepareVersion, link: spawn() })
   return opened === 'old' ? { state: 'disabled' } : opened
 }
