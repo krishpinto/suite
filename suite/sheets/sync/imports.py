@@ -36,9 +36,9 @@ def wait(node: str, workbook: str | None = None) -> None:
     frappe.db.after_commit.add(partial(places.request_calculation, START, node))
 
 
-def is_waiting(node: str) -> bool:
-    """Whether the sheet has left today's system and isn't on the new sync yet."""
-    old = log.find(APP, node)
+def is_waiting(node: str, *, lock: bool = False) -> bool:
+    """Whether the sheet has left today's system and isn't on the new sync yet; `lock` keeps it from being purged."""
+    old = log.find(APP, node, for_update=lock)
     return old is not None and old.mode == "moved" and rows.find_doc(node) is None
 
 
@@ -63,6 +63,9 @@ def start_imported(node: str) -> None:
     except node_child.NodeFailed as failed:
         frappe.cache.set_value(FAILED_KEY.format(node), 1, expires_in_sec=RETRY_S)
         frappe.log_error(title="Sheets: a sheet could not start with its cells", message=f"{node}: {failed}")
+        return
+
+    if not is_waiting(node, lock=True):
         return
 
     starts.start(node, beginning([base64.b64decode(file) for file in answer["files"]]))

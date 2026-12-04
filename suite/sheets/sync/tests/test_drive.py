@@ -192,6 +192,30 @@ class TestDriveActions(OpenSheet, IntegrationTestCase):
         self.use(node)
         self.assertEqual(self.texts(), {"0.1": ["Budget"]})
 
+    def test_a_sheet_that_waits_for_its_cells_can_be_copied_or_purged(self):
+        node = drive.create_document(self.home, f"Waiting {uuid.uuid4().hex[:8]}", content_doctype="Sheet")
+        fill_new_sheet(node, [["Budget"]], {})
+        frappe.db.commit()
+        copied = drive.copy(node, self.home, title=f"Copy {uuid.uuid4().hex[:8]}")
+        frappe.db.commit()
+        self.run_asked()
+        self.use(copied)
+        self.assertEqual(self.texts(), {"0.1": ["Budget"]})
+
+        ask = node_child.ask
+
+        def ask_while_it_is_purged(*args):
+            answer = ask(*args)
+            SPEC.on_purge(docname_for_node(node))
+            frappe.db.commit()
+            return answer
+
+        with patch.object(node_child, "ask", ask_while_it_is_purged):
+            imports.start_imported(node)
+
+        frappe.db.commit()
+        self.assertFalse(frappe.db.sql("SELECT 1 FROM `__sheets_sync_doc` WHERE `node` = %s", node))
+
     def test_a_sheet_made_with_cells_in_it_gets_them(self):
         node = drive.create_document(self.home, f"Filled {uuid.uuid4().hex[:8]}", content_doctype="Sheet")
         fill_new_sheet(node, [["Budget", None], ["5", "=A2*2"]], {"A2": "number"})
