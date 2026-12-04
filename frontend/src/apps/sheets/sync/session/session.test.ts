@@ -455,3 +455,16 @@ it('a missed live update is found again', async () => {
   await settle(300_000)
   expect(ben.text('A1')).toBe('missed')
 })
+
+it('a tab that no longer hears its own changes asks for new ones itself', async () => {
+  const net = new Net()
+  const [ada, ben] = [await net.open(), await net.open('ben@example.com')]
+  vi.spyOn(ada.session, 'heard').mockImplementation(() => {})
+  for (const text of ['1', '2', '3']) {
+    ada.type('A1', text)
+    await settle(2500)
+  }
+  ben.type('B1', 'from ben')
+  await settle(5000)
+  expect(ada.text('B1')).toBe('from ben')
+})

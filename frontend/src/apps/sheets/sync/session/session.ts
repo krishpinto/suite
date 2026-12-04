@@ -65,6 +65,8 @@ const SLICE_MS = 50
 const RECALCULATE_MS = 1000
 const POLL_MS = 5000
 const HOLE_MS = 500
+const OWN_HEARD_MS = 2000
+const MISSED_MAX = 3
 const RETRY_MS = 1000
 const RETRY_SPREAD_MS = 29_000
 const GZIP_CHARS = 64 * 1024
@@ -171,6 +173,8 @@ export class Session implements SheetSession {
   private isReachable: boolean
   private isOpenedOffline: boolean
   private isJoined = false
+  private heardHead = 0
+  private missed = 0
   private isKept: boolean
   private mustPull = false
   private isOneByOne = false
@@ -511,9 +515,15 @@ export class Session implements SheetSession {
     }
     this.head = Math.max(this.head, head)
     this.replica.needRev = Math.max(this.replica.needRev, head)
+    if (landed.length) this.later('heard', OWN_HEARD_MS, () => this.checkHeard(head))
     this.receive(landed.filter(({ rev }) => rev > this.replica.rev))
     if (this.replica.knownRev < head)
       this.later('pull', this.isJoined ? HOLE_MS : 0, () => this.pull())
+  }
+
+  private checkHeard(head: number): void {
+    this.missed = this.heardHead >= head ? 0 : this.missed + 1
+    if (this.missed >= MISSED_MAX) this.isJoined = false
   }
 
   private refusedWhole(reply: Reply, from: Sender, changes: PushedChange[]): void {
@@ -678,6 +688,8 @@ export class Session implements SheetSession {
       this.reopen()
       return
     }
+    this.heardHead = Math.max(this.heardHead, head)
+    this.missed = 0
     this.head = Math.max(this.head, head)
     const heard: unknown[] =
       'changes' in message && Array.isArray(message.changes) ? message.changes : []

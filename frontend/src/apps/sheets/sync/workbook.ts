@@ -165,10 +165,11 @@ export class SharedWorkbook {
     const { grid } = this
     const view = grid.view(tab)
     if (!view) return
-    const places = within
-      ? fromRuns(within.ids).flatMap((id) => [...grid.filledIn(view, within.axis, id)])
-      : grid.filled(view)
-    for (const place of places) if (grid.text(place) !== '') yield [place.r, place.c]
+    const lines = within ? fromRuns(within.ids) : [null]
+    for (const id of lines) {
+      const places = within && id ? grid.filledIn(view, within.axis, id) : grid.filled(view)
+      for (const place of places) if (grid.hasText(place)) yield [place.r, place.c]
+    }
   }
 
   formulas(): Iterable<HeldFormula> {

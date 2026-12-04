@@ -10,6 +10,7 @@ export const GENERAL = 'general'
 
 const LANGUAGE = 'en'
 const NUMBER_CELL = 1
+const TEXT_CELL = 2
 const PLAIN_WORDS = /^(?!true$|false$)[a-z]+(?: [a-z]+)*$/i
 const PLAIN_NUMBER = /^-?\d{1,15}(?:\.\d{1,9})?$/
 
@@ -64,6 +65,10 @@ export class Engine {
 
   shown({ sheet, row, col }: Cell): string {
     return this.model.getFormattedCellValue(sheet, row + 1, col + 1)
+  }
+
+  isText({ sheet, row, col }: Cell): boolean {
+    return this.model.getCellType(sheet, row + 1, col + 1) === TEXT_CELL
   }
 
   isNumber({ sheet, row, col }: Cell): boolean {
