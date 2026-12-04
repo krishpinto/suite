@@ -121,8 +121,13 @@ async function openedOffline(device: Device | null, error: unknown): Promise<Ope
   return { ...held, head, rooms: null }
 }
 
-export const openSheet: OpenSheet = async (host) => {
-  const device = await openDevice(host.user, host.node)
+export const openSheet: OpenSheet = async (host) =>
+  openSession(host, await openDevice(host.user, host.node))
+
+export async function openSession(
+  host: SessionHost,
+  device: Device | null,
+): Promise<{ state: 'open'; session: Session } | { state: 'old' }> {
   const own: Sender = { sid: randomHex(), browser: null }
   const copies = new Map<number, SavedCopy>()
   let opening: Opening | 'old'
@@ -836,12 +841,16 @@ export class Session implements SheetSession {
     await this.device?.discard(id)
   }
 
-  async close(): Promise<void> {
-    if (this.closing.signal.aborted) return
-    this.act(() => this.replica.finish())
+  stop(): void {
     this.closing.abort()
     for (const name of [...this.timers.keys()]) this.stopTimer(name)
     this.listeners.clear()
+  }
+
+  async close(): Promise<void> {
+    if (this.closing.signal.aborted) return
+    this.act(() => this.replica.finish())
+    this.stop()
     await this.pushing
     await this.device?.release(this.own).catch(() => {})
     for (const lock of this.locks) lock.release()
