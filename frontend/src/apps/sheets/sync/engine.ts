@@ -177,6 +177,15 @@ export class Engine {
     return this.model.getCellStyle(sheet, row + 1, col + 1).style.num_fmt
   }
 
+  plain(cell: Cell): string {
+    const was = this.numFmt(cell)
+    if (was === GENERAL) return this.shown(cell)
+    this.setNumFmt(cell, GENERAL)
+    const text = this.shown(cell)
+    this.setNumFmt(cell, was)
+    return text
+  }
+
   setNumFmt({ sheet, row, col }: Cell, numFmt: string): void {
     const area = { sheet, row: row + 1, column: col + 1, width: 1, height: 1 }
     this.model.updateRangeStyle(area, 'num_fmt', numFmt)

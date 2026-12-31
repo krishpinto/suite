@@ -20,9 +20,14 @@ import {
 import { readUsedCells } from '../../engine/used-cells-read'
 import { numFmtFromEngine } from '../../engine/xlsx-io.js'
 import { cellId, cellKey, parseCellId } from '../../utils/cells.js'
-import { applyNumberFmt, steppedDecimals } from '../../utils/format-number.js'
+import { applyNumberFmt, displayNumber, steppedDecimals } from '../../utils/format-number.js'
 
 const MAX_FORMAT_CELLS = 10000
+function exactNumberText(input, numFmt, plain) {
+  if (input && !input.startsWith('=') && Number.isFinite(Number(input))) return input
+  return numFmt.toLowerCase() !== 'general' && plain ? plain : null
+}
+
 export function useWorkbook({
   currentSheet,
   namedRanges,
@@ -272,17 +277,19 @@ export function useWorkbook({
   async function readRect(
     sn,
     rect,
-    { numFmts: wantFmts = false, numbers: wantNumbers = false } = {},
+    { numFmts: wantFmts = false, numbers: wantNumbers = false, plain: wantPlain = false } = {},
   ) {
     const inputs = []
     const displays = []
     const numFmts = []
+    const plain = []
     const numbers = new Set()
     const result = () => ({
       inputs,
       displays,
       ...(wantFmts && { numFmts }),
       ...(wantNumbers && { numbers }),
+      ...(wantPlain && { plain }),
     })
     if (!engine) return result()
     const cols = rect.c1 - rect.c0 + 1
@@ -297,11 +304,13 @@ export function useWorkbook({
         includeInputs: true,
         includeNumFmts: wantFmts,
         includeNumbers: wantNumbers,
+        includePlain: wantPlain,
         dayFirst: isDayFirst(),
       })
       inputs.push(...(res.inputs ?? []))
       displays.push(...res.values)
       if (wantFmts) numFmts.push(...(res.numFmts ?? []))
+      if (wantPlain) plain.push(...(res.plain ?? []))
       const found = res.numbers ?? []
       for (let i = 0; i < found.length; i += 2)
         numbers.add(cellId(r + found[i], rect.c0 + found[i + 1]))
@@ -598,7 +607,17 @@ export function useWorkbook({
     const ext = await sheetExtent(sn)
     const r1 = Math.min(rect.r1, ext?.maxRow ?? rect.r0)
     const c1 = Math.min(rect.c1, ext?.maxCol ?? rect.c0)
-    return readDisplays(sn, { ...rect, r1: Math.max(r1, rect.r0), c1: Math.max(c1, rect.c0) })
+    const area = { ...rect, r1: Math.max(r1, rect.r0), c1: Math.max(c1, rect.c0) }
+    const read = await readRect(sn, area, { numFmts: true, numbers: true, plain: true })
+    return read.displays.map((row, i) =>
+      row.map((shown, j) => {
+        if (!read.numbers.has(cellId(area.r0 + i, area.c0 + j))) return shown
+        const exact = exactNumberText(read.inputs[i][j], read.numFmts[i][j], read.plain[i]?.[j])
+        const isSame =
+          !Number.isFinite(displayNumber(shown)) || displayNumber(shown) === Number(exact)
+        return exact === null || isSame ? shown : exact
+      }),
+    )
   }
 
   function clearRect(sn, rect) {

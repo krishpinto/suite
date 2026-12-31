@@ -176,6 +176,20 @@ export function readsOf(source: () => ReadSource): Workbook {
       })
       return span
     },
+    plainNumbers(name, r1, c1, r2, c2) {
+      const out: string[][] = []
+      for (let row = r1; row <= r2; row++) {
+        const line: string[] = []
+        for (let col = c1; col <= c2; col++) {
+          const cell = cellAt(name, row, col)
+          const isFormatted =
+            !!cell?.isNumber && cell.content !== '' && cell.numFmt.toLowerCase() !== 'general'
+          line.push(isFormatted ? cell.plain : '')
+        }
+        out.push(line)
+      }
+      return out
+    },
     toBytes() {
       const book = createWorkbook()
       const command = { id: 'copy', actor: 'copy', ts: 0 }

@@ -57,6 +57,7 @@ export interface ViewportArgs {
   includeNumFmts?: boolean
   includeInputs?: boolean
   includeNumbers?: boolean
+  includePlain?: boolean
   dayFirst?: boolean
 }
 
@@ -66,6 +67,7 @@ export interface ViewportResult {
   numFmts?: string[][]
   inputs?: string[][]
   numbers?: number[]
+  plain?: string[][]
 }
 
 export interface ReadCellsArgs {

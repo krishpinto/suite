@@ -237,6 +237,9 @@ export class SharedWorkbook {
       get numFmt() {
         return (known.numFmt ??= engine.numFmt(cell))
       },
+      get plain() {
+        return (known.plain ??= engine.plain(cell))
+      },
     }
   }
 

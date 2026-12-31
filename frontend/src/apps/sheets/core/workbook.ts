@@ -113,6 +113,7 @@ export interface Workbook {
   usedAndFormulaCells(sheet: string): { cells: number[]; formulas: number[] }
   rangeStats(sheet: string, r1: number, c1: number, r2: number, c2: number): RangeStats
   numberSpan(sheet: string, r1: number, c1: number, r2: number, c2: number): NumberSpan
+  plainNumbers?(sheet: string, r1: number, c1: number, r2: number, c2: number): string[][]
   toBytes(): Uint8Array
   getVersion(): number
 }

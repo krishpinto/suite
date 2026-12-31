@@ -210,6 +210,7 @@ export function createWorkerHost(open: typeof createWorkbook = createWorkbook): 
     const includeNumFmts = field(p, 'includeNumFmts') === true
     const includeInputs = field(p, 'includeInputs') === true
     const includeNumbers = field(p, 'includeNumbers') === true
+    const includePlain = field(p, 'includePlain') === true
     const read = shownReads(w, field(p, 'dayFirst') === true)
 
     const values: string[][] = []
@@ -242,6 +243,7 @@ export function createWorkerHost(open: typeof createWorkbook = createWorkbook): 
     if (includeNumFmts) result.numFmts = numFmts
     if (includeInputs) result.inputs = inputs
     if (includeNumbers) result.numbers = numbers
+    if (includePlain) result.plain = w.plainNumbers?.(sheet, r1, c1, r2, c2) ?? []
     return result
   }
 
