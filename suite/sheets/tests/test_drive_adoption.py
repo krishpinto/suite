@@ -1369,6 +1369,18 @@ class TestSheetsInDrive(IntegrationTestCase):
             drive.import_document(self.root.node, "Imported", content_doctype=DOCTYPE, from_node=source)
         self.assertEqual(frappe.db.count("Drive Node"), before)
 
+    def test_an_ods_whose_mimetype_is_broken_is_not_a_spreadsheet_and_leaves_no_node(self):
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as ods:
+            ods.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet", zipfile.ZIP_STORED)
+            ods.writestr("content.xml", "<office:document-content/>")
+        broken = package.getvalue().replace(b"opendocument.spreadsheet", b"opendocument.spreadshEEt", 1)
+        source = self._xlsx_node(broken, title="broken.ods")
+        before = frappe.db.count("Drive Node")
+        with self.assertRaisesRegex(sheets.UnreadableWorkbook, "not a spreadsheet"):
+            drive.import_document(self.root.node, "Imported", content_doctype=DOCTYPE, from_node=source)
+        self.assertEqual(frappe.db.count("Drive Node"), before)
+
     def test_a_version_stores_the_workbook_and_the_head_seq(self):
         node = self._sheet()
         self._write_body(node, {"sheet": {"v": 2, "current": "Data", "sheets": {}}})

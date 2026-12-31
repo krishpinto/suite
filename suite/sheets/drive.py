@@ -204,8 +204,6 @@ def imported_workbook(file_node: str) -> str:
     finally:
         stream.close()
     is_xlsx = zipfile.is_zipfile(io.BytesIO(raw))
-    if is_xlsx:
-        _validate_package(raw)
     if is_xlsx and _is_ods(raw):
         raise UnreadableWorkbook(
             _(
@@ -224,7 +222,7 @@ def _is_ods(raw: bytes) -> bool:
                 return False
             with package.open("mimetype") as handle:
                 return handle.read(len(ODS_MIME) + 1).strip() == ODS_MIME.encode()
-    except (zipfile.BadZipFile, KeyError, RuntimeError, EOFError, zlib.error):
+    except (zipfile.BadZipFile, KeyError, RuntimeError, EOFError, NotImplementedError, zlib.error):
         return False
 
 
