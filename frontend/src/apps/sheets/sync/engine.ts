@@ -43,6 +43,12 @@ function withKeptDigits(formula: string): string {
   })
 }
 
+function readWhole(typed: string, kept: string): boolean {
+  if (!isFormula(kept)) return true
+  const squash = (text: string) => text.replace(/\s+/g, '').toUpperCase()
+  return squash(withKeptDigits(`=${typed.replace(/^\+/, '')}`)) === squash(kept)
+}
+
 export function losesDigits(formula: string): boolean {
   return withKeptDigits(formula) !== formula
 }
@@ -199,6 +205,8 @@ export class Engine {
     this.model.setUserInput(sheet, row + 1, col + 1, input)
     if (input !== text && !isFormula(this.content(cell)))
       this.model.setUserInput(sheet, row + 1, col + 1, text)
+    if (mayBeFormula && /^[+-]/.test(text) && !readWhole(text, this.content(cell)))
+      this.model.setUserInput(sheet, row + 1, col + 1, `'${text}`)
     this.written++
   }
 
