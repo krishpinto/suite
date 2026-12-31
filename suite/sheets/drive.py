@@ -92,6 +92,7 @@ EMPTY_WORKBOOK = "{}"
 
 VERSION_SCHEMA = "sheet/1"
 VERSION_MIME = "application/json"
+ODS_MIME = "application/vnd.oasis.opendocument.spreadsheet"
 
 PACK_VERSION = 2
 DEFAULT_SUB_SHEET = "Sheet1"
@@ -202,8 +203,22 @@ def imported_workbook(file_node: str) -> str:
     finally:
         stream.close()
     is_xlsx = zipfile.is_zipfile(io.BytesIO(raw))
+    if is_xlsx and _is_ods(raw):
+        raise UnreadableWorkbook(
+            _(
+                "Sheets can't open an .ods file from Drive. Open a sheet and import it with File > Import > XLSX."
+            )
+        )
     source_title = drive.node_title(file_node)
     return _workbook_from_xlsx(raw, source_title) if is_xlsx else _workbook_from_csv(raw, source_title)
+
+
+def _is_ods(raw: bytes) -> bool:
+    """Whether one zip package is an OpenDocument spreadsheet, which names itself in its `mimetype` member."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as package:
+        if "mimetype" not in package.namelist():
+            return False
+        return package.read("mimetype")[:100].strip() == ODS_MIME.encode()
 
 
 def version_bytes(docname: str) -> tuple[io.BytesIO, str]:

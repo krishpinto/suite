@@ -1358,6 +1358,17 @@ class TestSheetsInDrive(IntegrationTestCase):
             drive.import_document(self.root.node, "Imported", content_doctype=DOCTYPE, from_node=source)
         self.assertEqual(frappe.db.count("Drive Node"), before)
 
+    def test_an_ods_file_is_refused_by_name_and_leaves_no_node(self):
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as ods:
+            ods.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet", zipfile.ZIP_STORED)
+            ods.writestr("content.xml", "<office:document-content/>")
+        source = self._xlsx_node(package.getvalue(), title="budget.ods")
+        before = frappe.db.count("Drive Node")
+        with self.assertRaisesRegex(sheets.UnreadableWorkbook, r"\.ods"):
+            drive.import_document(self.root.node, "Imported", content_doctype=DOCTYPE, from_node=source)
+        self.assertEqual(frappe.db.count("Drive Node"), before)
+
     def test_a_version_stores_the_workbook_and_the_head_seq(self):
         node = self._sheet()
         self._write_body(node, {"sheet": {"v": 2, "current": "Data", "sheets": {}}})
