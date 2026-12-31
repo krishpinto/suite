@@ -59,6 +59,7 @@ import json
 import math
 import re
 import zipfile
+import zlib
 from typing import IO, NamedTuple
 
 import frappe
@@ -203,6 +204,8 @@ def imported_workbook(file_node: str) -> str:
     finally:
         stream.close()
     is_xlsx = zipfile.is_zipfile(io.BytesIO(raw))
+    if is_xlsx:
+        _validate_package(raw)
     if is_xlsx and _is_ods(raw):
         raise UnreadableWorkbook(
             _(
@@ -215,10 +218,14 @@ def imported_workbook(file_node: str) -> str:
 
 def _is_ods(raw: bytes) -> bool:
     """Whether one zip package is an OpenDocument spreadsheet, which names itself in its `mimetype` member."""
-    with zipfile.ZipFile(io.BytesIO(raw)) as package:
-        if "mimetype" not in package.namelist():
-            return False
-        return package.read("mimetype")[:100].strip() == ODS_MIME.encode()
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as package:
+            if "mimetype" not in package.namelist():
+                return False
+            with package.open("mimetype") as handle:
+                return handle.read(len(ODS_MIME) + 1).strip() == ODS_MIME.encode()
+    except (zipfile.BadZipFile, KeyError, RuntimeError, EOFError, zlib.error):
+        return False
 
 
 def version_bytes(docname: str) -> tuple[io.BytesIO, str]:
