@@ -101,6 +101,8 @@ function importer(ed: Editor, where: ImportLocation, { current = 'Main', at = 'A
     getCharts: () => stores.charts,
     getHiddenGridlines: () => stores.hiddenGridlines,
     getTabColors: () => stores.tabColors,
+    getViews: () => stores.view.snapshot(),
+    setViews: (views: Record<string, unknown>) => stores.view.restore(views),
     renameSheet: tabs.renameSheet,
     deleteSheet: tabs.deleteSheet,
     reorderSheets: tabs.reorderSheets,
@@ -134,6 +136,11 @@ async function twoPeople() {
   await type(ann, { A1: 'kept' }, 'Data')
   await settle()
   return { sheet, ann, ben }
+}
+
+const rowsIn = (ed: Editor, sheet: string) => {
+  const view = ed.stores.view.snapshot()[sheet]
+  return view && typeof view === 'object' && 'totalRows' in view ? view.totalRows : undefined
 }
 
 async function undone(ed: Editor) {
@@ -361,5 +368,39 @@ describe('import location choices', { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(ben.client.sheets).toEqual(['Main', 'Data']), { timeout: 20_000 })
     expect(await shownIn(ben, 'Main')).toEqual({ A1: 'old', B2: '15%' })
     expect(await shownIn(ben, 'Data')).toEqual({ A1: 'kept' })
+  })
+
+  it('leaves 1,000 empty rows below a file past 1,000 rows, as a server import does, up to the rows a new tab holds (L-196)', async () => {
+    const { ann, ben } = await twoPeople()
+    const io = importer(ann, 'insert')
+    const { utils, write } = await import('xlsx')
+    const book = utils.book_new()
+    const tall = Array.from({ length: 2_500 }, (_, r) => [r + 1])
+    utils.book_append_sheet(book, utils.aoa_to_sheet(tall), 'Big')
+    utils.book_append_sheet(
+      book,
+      utils.aoa_to_sheet([['s'], ...Array(898).fill([]), ['t']]),
+      'Small',
+    )
+    for (const [name, last] of [
+      ['Near', 498_500],
+      ['Far', 499_500],
+    ] as const) {
+      const tab = utils.aoa_to_sheet([['top']])
+      utils.sheet_add_aoa(tab, [['end']], { origin: `A${last}` })
+      utils.book_append_sheet(book, tab, name)
+    }
+    await io.importXLSX(picked(write(book, { type: 'array', bookType: 'xlsx' }), 'big.xlsx'))
+    await io.importCSV(picked(tall.map(([n]) => n).join('\n'), 'tall.csv'))
+    await vi.waitFor(() => expect(rowsIn(ben, 'tall')).toBe(3_500), { timeout: 20_000 })
+    expect(['Big', 'Small', 'Near', 'Far', 'tall'].map((tab) => rowsIn(ben, tab))).toEqual([
+      3_500, 1_000, 499_500, 500_000, 3_500,
+    ])
+    expect((await shownIn(ben, 'Big')).A2500).toBe('2500')
+    expect((await shownIn(ben, 'Far')).A499500).toBe('end')
+
+    const replacing = importer(ann, 'replaceTab', { current: 'Main' })
+    await replacing.importCSV(picked(tall.map(([n]) => n).join('\n'), 'again.csv'))
+    await vi.waitFor(() => expect(rowsIn(ben, 'Main')).toBe(3_500), { timeout: 20_000 })
   })
 })

@@ -381,7 +381,9 @@ export class SyncHost {
 
   private grown(workbook: SharedWorkbook, edit: Edit & { op: 'put' }): Edit[] {
     const { sheet, value } = edit
-    if (!workbook.lists.tab(sheet) || !value) return []
+    if (!value) return []
+    if (!workbook.lists.tab(sheet))
+      return this.isAdded(sheet) ? [{ ...edit, id: `${sheet}/extent` }] : []
     const [shown, saved] = [workbook.shownExtent(sheet), workbook.savedExtent(sheet)]
     const wanted = { rows: Number(value.rows), cols: Number(value.cols) }
     const isWider = (axis: 'rows' | 'cols') => wanted[axis] > shown[axis]
@@ -453,6 +455,10 @@ export class SyncHost {
     if (from === undefined) return workbook.cellText(sheet, row, col) ?? ''
     if (!isCopyWaiting) return this.heldText(session, made, from, row, col)
     return workbook.cellText(this.shownTab(workbook, from), row, col) ?? ''
+  }
+
+  private isAdded(sheet: string): boolean {
+    return this.waitingTabs.some((edit) => edit.sheet === sheet && edit.do === 'add')
   }
 
   private copiedFrom(sheet: string): string | undefined {

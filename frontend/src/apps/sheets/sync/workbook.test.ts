@@ -589,6 +589,26 @@ describe('the size of a tab', () => {
     expect(sizeOf(workbook.reopened())).toEqual({ rows: 7, cols: 4 })
   })
 
+  it('grows a new tab by more rows than one call takes, as a big file imported into it does (L-196)', () => {
+    const workbook = new TestWorkbook().do({
+      op: 'tab',
+      do: 'add',
+      sheet: '1.1',
+      name: 'Big',
+      before: null,
+    })
+    workbook.do({
+      op: 'put',
+      sheet: '1.1',
+      type: 'extent',
+      id: '1.1/extent',
+      value: { rows: 500_000 },
+      before: null,
+    })
+    expect(workbook.shownExtent('1.1').rows).toBe(500_000)
+    expect(workbook.reopened().shownExtent('1.1').rows).toBe(500_000)
+  })
+
   it('keeps at least one row and one column', () => {
     const workbook = new TestWorkbook().do(deleteLines('row', 1, 1000), deleteLines('col', 1, 26))
     expect(sizeOf(workbook)).toEqual({ rows: 1, cols: 1 })

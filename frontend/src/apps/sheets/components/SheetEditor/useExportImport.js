@@ -30,6 +30,7 @@ import {
   tabColorFromXlsx,
   themePalette,
 } from '../../engine/xlsx-style.js'
+import { NEW_TAB } from '../../sync/ids'
 import { cellId } from '../../utils/cells.js'
 import { ironcalcSheetName, MAX_NAME } from '../../utils/legacy-sheet'
 import { excelFormula, odsSheetName } from '../../utils/ods-formula'
@@ -38,6 +39,7 @@ import { DEFAULT_LOCATION, pastes, replaces } from './importLocation'
 import { indexRuns, isPrintable, printedGrid, printHtml } from './printView'
 
 const EXCEL_SHORT_DATE = 'mm-dd-yy'
+const ROOM_BELOW_UP_TO = NEW_TAB.row
 
 function _parseCSV(text) {
   const rows = []
@@ -683,20 +685,28 @@ export function useExportImport({
     const out = _writer(name, wrote)
     const fmts = []
     let n = 0
+    let used = 0
     for (const cell of all) {
       const id = cellId(cell.row - 1 + at.row, cell.col - 1 + at.col)
       const read = _cellIn(cell)
       const { value, fmt } = fromXlsxCell({ ...read, z: _shortDate(cell.numFmt) })
-      if (read.t === 's' && !read.f && value)
-        out.add(id, importedText(value, isDayFirst?.() ? 'dmy' : 'mdy'))
+      const isText = read.t === 's' && !read.f && value
+      if (isText) out.add(id, importedText(value, isDayFirst?.() ? 'dmy' : 'mdy'))
       else if (value !== '' && value != null)
         out.add(id, adjustFormula(renameSheetsInFormula(value, renames), at.row, at.col))
+      if (isText || (value !== '' && value != null)) used = Math.max(used, cell.row + at.row)
       const f = _withNumFmt(styleFromXlsx(cell.style, opts), fmt)
       if (f) fmts.push([id, f])
       if (++n % CHUNK_ROWS === 0) await _yield()
     }
     out.flush()
-    return { fmts, opts }
+    return { fmts, opts, used }
+  }
+
+  function _withRoomBelow(view, used) {
+    const rows = Math.min(ROOM_BELOW_UP_TO, used + DEFAULT_TOTAL_ROWS)
+    if (used > DEFAULT_TOTAL_ROWS && rows > used) view.totalRows = rows
+    return view
   }
 
   async function _pasteWorksheet(ws, { formats, merge, theme }, name, at) {
@@ -744,7 +754,8 @@ export function useExportImport({
       for (let r = 0; r < Math.max(DEFAULT_TOTAL_ROWS, listed); r++)
         if (!shown.has(r)) view.hiddenRows.push(r)
     }
-    const { fmts, opts } = await _writeCells(ws, name, { renames, theme, wrote })
+    const { fmts, opts, used } = await _writeCells(ws, name, { renames, theme, wrote })
+    _withRoomBelow(view, used)
 
     const cols = ws.columns || []
     const colCount = Math.max(cols.length, ws.columnCount)
@@ -835,9 +846,14 @@ export function useExportImport({
       gone,
     } = replaces(where) ? await _replacing([title], where) : await _inserting([title])
     _placeSheet(target)
-    await _writeRows(rows, target.name, { row: 0, col: 0 }, target.wrote)
+    const used = await _writeRows(rows, target.name, { row: 0, col: 0 }, target.wrote)
     _blankLeftovers(target)
     await _dropSheets(gone)
+    if (setViews && used > DEFAULT_TOTAL_ROWS) {
+      await cells.idle().catch(() => {})
+      const views = getViews?.() ?? {}
+      setViews({ ...views, [target.name]: _withRoomBelow({ ...views[target.name] }, used) })
+    }
     return _finishRows(rows, target.name)
   }
 
@@ -849,17 +865,20 @@ export function useExportImport({
 
   async function _writeRows(rows, sn, { row: dr, col: dc }, wrote = null) {
     const out = _writer(sn, wrote)
+    let used = 0
     for (let r = 0; r < rows.length; r++) {
       const row = rows[r]
       if (!row) continue
       for (let c = 0; c < row.length; c++) {
         const val = row[c]
-        if (val !== '' && val != null)
-          out.add(cellId(r + dr, c + dc), adjustFormula(String(val), dr, dc))
+        if (val === '' || val == null) continue
+        out.add(cellId(r + dr, c + dc), adjustFormula(String(val), dr, dc))
+        used = r + dr + 1
       }
       if ((r + 1) % CHUNK_ROWS === 0) await _yield()
     }
     out.flush()
+    return used
   }
 
   return { exportCSV, exportXLSX, buildXLSX, print, importCSV, importXLSX }

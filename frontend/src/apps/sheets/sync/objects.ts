@@ -255,7 +255,7 @@ export class Objects {
         if (by(axis) + absorbed > made.length) {
           const count = by(axis) - made.length + absorbed
           const skip = new Set([...ledger.added, ...made])
-          made.push(...idsFrom(line, now[axis] - absorbed, count, skip))
+          for (const id of idsFrom(line, now[axis] - absorbed, count, skip)) made.push(id)
         }
         for (const id of made) ledger.added.add(id)
         next[axis] = end
