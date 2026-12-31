@@ -297,13 +297,35 @@ export function applyNumberFmt<T>(value: T, format: unknown, isDayFirst = false)
 function applyCustomFmt<T>(value: T, pattern: string): T | string {
   const n = displayNumber(value)
   if (isNaN(n)) return value == null ? '' : String(value)
-  const { prefix, numSpec, suffix, percent } = _parseCustomPattern(pattern)
+  const parts = _splitSections(pattern)
+  const own = n < 0 && parts.length > 1
+  const part = n < 0 ? (parts[1] ?? parts[0]) : n === 0 ? (parts[2] ?? parts[0]) : parts[0]
+  const { prefix, numSpec, suffix, percent } = _parseCustomPattern(part ?? '')
   if (!numSpec) return prefix + suffix
   const scaled = n * Math.pow(100, percent)
   const body = _renderNumSpec(scaled, numSpec)
-  const sign = scaled < 0 && /[1-9]/.test(body) ? '-' : ''
+  const sign = !own && scaled < 0 && /[1-9]/.test(body) ? '-' : ''
   return sign + prefix + body + suffix
 }
+
+function _splitSections(pattern: string): string[] {
+  const parts: string[] = []
+  let from = 0
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern.charAt(i)
+    if (ch === '"')
+      i = pattern.indexOf('"', i + 1) < 0 ? pattern.length : pattern.indexOf('"', i + 1)
+    else if (ch === '\\' || ch === '_' || ch === '*') i++
+    else if (ch === '[') i = pattern.indexOf(']', i) < 0 ? pattern.length : pattern.indexOf(']', i)
+    else if (ch === ';') {
+      parts.push(pattern.slice(from, i))
+      from = i + 1
+    }
+  }
+  parts.push(pattern.slice(from))
+  return parts
+}
+
 interface ParseCustomPatternResult {
   prefix: string
   numSpec: string
@@ -328,7 +350,15 @@ function _parseCustomPattern(pattern: string): ParseCustomPatternResult {
     } else if (ch === '\\') {
       lit = pattern[i + 1] ?? ''
       i++
-    } else if ('0#,.'.includes(ch) && state !== 'post') {
+    } else if (ch === '_' || ch === '*') {
+      i++
+      continue
+    } else if (ch === '[') {
+      const end = pattern.indexOf(']', i)
+      const tag = pattern.slice(i + 1, end < 0 ? pattern.length : end)
+      i = end < 0 ? pattern.length : end
+      lit = tag.startsWith('$') ? tag.slice(1).replace(/-[^-]*$/, '') : ''
+    } else if ('0#?,.'.includes(ch) && state !== 'post') {
       state = 'num'
       numSpec += ch
       continue

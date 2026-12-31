@@ -394,6 +394,39 @@ describe('applyCustomFmt — Excel-style patterns', () => {
   })
 })
 
+describe('applyCustomFmt — sections, gaps and currency tags (Excel docs: number format codes)', () => {
+  const f = (v: number, p: string) => applyNumberFmt(v, 'custom:' + p)
+  const COMMA = '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)'
+
+  it('shows Comma Style (Accounting) as Excel does', () => {
+    expect(f(125000.5, COMMA)).toBe('125,000.50')
+    expect(f(-125000, COMMA)).toBe('(125,000.00)')
+    expect(f(0, COMMA)).toBe('-')
+  })
+  it('picks the negative part by sign, which brings its own sign', () => {
+    expect(f(-125000, '#,##0.00;(#,##0.00)')).toBe('(125,000.00)')
+    expect(f(125000, '#,##0.00;(#,##0.00)')).toBe('125,000.00')
+    expect(f(0, '#,##0.00;(#,##0.00)')).toBe('0.00')
+  })
+  it('picks the zero part only when there is a third part', () => {
+    expect(f(0, '0.0;-0.0;"zero"')).toBe('zero')
+    expect(f(-2, '0.0;-0.0;"zero"')).toBe('-2.0')
+  })
+  it('keeps only the symbol of a currency tag', () => {
+    expect(f(125000.5, '[$₹-4009]\\ #,##0.00')).toBe('₹ 125,000.50')
+    expect(f(5, '[$€-407] 0.00')).toBe('€ 5.00')
+    expect(f(5, '[$-409]0.00')).toBe('5.00')
+  })
+  it('leaves out a colour name, a gap and a fill', () => {
+    expect(f(-5, '0.00;[Red]-0.00')).toBe('-5.00')
+    expect(f(5, '0.00_)')).toBe('5.00')
+    expect(f(5, '*-0')).toBe('5')
+  })
+  it('does not split at a semicolon in quotes', () => {
+    expect(f(5, '0 "a;b"')).toBe('5 a;b')
+  })
+})
+
 describe('dateSerialFromShown', () => {
   it('reads a date in the order its code gives', () => {
     expect(dateSerialFromShown('12/9/2025', 'm/d/yyyy')).toBe(46000)
